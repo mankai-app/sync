@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { drizzle } from "drizzle-orm/bun-sqlite";
-import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { createApp } from "../src/app";
 import { loadConfig, type Config } from "../src/config";
 import { SyncError, type Mutation } from "../src/protocol";
@@ -21,7 +19,7 @@ const progress = (
   type: "progress",
   action: "upsert",
   datetime: datetime(seconds),
-  key: { sourceId: "source-1", mangaId },
+  key: { pluginId: "source-1", mangaId },
   payload: { chapterId: "chapter-1", chapterTitle: null, page: seconds },
 });
 const clear = (operationId: string, seconds: number): Mutation => ({
@@ -38,8 +36,17 @@ const plugin = (
   type: "plugin",
   action: "upsert",
   datetime: datetime(seconds),
-  key: { sourceId: "source-1" },
+  key: { pluginId: "source-1" },
   payload: { url: "https://example.com/plugin?token=portable", type: "js" },
+});
+
+const browsablePlugin = (
+  operationId: string,
+  seconds: number,
+): Extract<Mutation, { type: "browsableplugin"; action: "upsert" }> => ({
+  ...plugin(operationId, seconds),
+  type: "browsableplugin",
+  payload: { data: '{"slug":"catalog"}', type: "custom" },
 });
 
 describe("sync protocol", () => {
@@ -60,12 +67,10 @@ describe("sync protocol", () => {
   test.each(["plugin", "browsableplugin"] as const)(
     "%s preserves string payload types through conflicts, deletes, and restores",
     (type) => {
-      const original = { ...plugin("original", 1), type };
-      const updated = {
-        ...plugin("updated", 2),
-        type,
-        payload: { url: "https://example.com/updated", type: "custom" },
-      };
+      const create = type === "plugin" ? plugin : browsablePlugin;
+      const original = create("original", 1);
+      const updated = create("updated", 2);
+      updated.payload.type = "updated";
       const batch = pull([original, updated, original]);
       expect(batch.results.map((result) => result.status)).toEqual([
         "applied",
@@ -108,16 +113,18 @@ describe("sync protocol", () => {
   );
 
   test.each(["plugin", "browsableplugin"] as const)(
-    "%s requires a string payload type and the same source key and actions",
+    "%s requires a string payload type and a plugin ID",
     (type) => {
-      const item = { ...plugin("invalid", 1), type };
+      const item = (type === "plugin" ? plugin : browsablePlugin)("invalid", 1);
+      const { type: _type, ...payload } = item.payload;
       const invalid = [
-        { ...item, payload: { url: item.payload.url } },
+        { ...item, payload },
         ...[null, 1, true, {}].map((value) => ({
           ...item,
           payload: { ...item.payload, type: value },
         })),
-        { ...item, payload: { ...item.payload, url: "invalid" } },
+        { ...item, payload: { url: "invalid", data: 1, type: "custom" } },
+        { ...item, key: { sourceId: item.key.pluginId } },
         { ...item, key: { ...item.key, mangaId: "extra" } },
         { ...item, action: "clear" },
       ];
@@ -132,18 +139,11 @@ describe("sync protocol", () => {
     },
   );
 
-  test("plugin kinds with the same source ID stay independent across global pages", () => {
+  test("plugin kinds with the same plugin ID stay independent across global pages", () => {
     const page1 = pull(
       [
         plugin("plugin", 1),
-        {
-          ...plugin("browsable", 1),
-          type: "browsableplugin",
-          payload: {
-            url: "https://example.com/browsable",
-            type: "custom",
-          },
-        },
+        browsablePlugin("browsable", 1),
         progress("progress", 1),
       ],
       null,
@@ -164,7 +164,7 @@ describe("sync protocol", () => {
         operationId: "remove-browsable",
         type: "browsableplugin",
         action: "delete",
-        key: { sourceId: "source-1" },
+        key: { pluginId: "source-1" },
         datetime: datetime(2),
       },
     ]);
@@ -177,107 +177,84 @@ describe("sync protocol", () => {
     ]);
   });
 
-  test("upgrades existing plugin rows to js and persists the mirrored browsable schema", () => {
-    const directory = mkdtempSync(
-      join(tmpdir(), "mankai-sync-plugin-upgrade-"),
-    );
-    const filename = join(directory, "sync.sqlite");
-    const oldMigrations = join(directory, "drizzle");
-    cpSync(
-      join(import.meta.dir, "../drizzle/20261005081758_initial"),
-      join(oldMigrations, "20261005081758_initial"),
-      { recursive: true },
-    );
-    const connection = new Database(filename, { create: true });
-    let upgraded: ReturnType<typeof createStore> | undefined;
-    try {
-      migrate(drizzle({ client: connection }), {
-        migrationsFolder: oldMigrations,
-      });
-      connection
-        .query("INSERT INTO accounts (account, revision) VALUES (?, ?)")
-        .run("reader", 2);
-      const insert = connection.query(
-        "INSERT INTO plugins (account, source_id, revision, datetime, deleted, url) VALUES (?, ?, ?, ?, ?, ?)",
-      );
-      insert.run(
-        "reader",
-        "source-1",
-        1,
-        datetime(1),
-        0,
-        "https://example.com/legacy",
-      );
-      insert.run("reader", "deleted", 2, datetime(2), 1, null);
-      upgraded = createStore(filename, secret);
-      expect(
-        connection
-          .query("SELECT source_id, type FROM plugins ORDER BY source_id")
-          .all(),
-      ).toEqual([
-        { source_id: "deleted", type: "js" },
-        { source_id: "source-1", type: "js" },
-      ]);
-      const original = upgraded.sync(
-        "reader",
-        { cursor: null, mutations: [] },
-        100,
-      );
-      expect(original.changes).toMatchObject([
+  test("collections page with saved manga, resolve conflicts, and stay account-scoped", () => {
+    const collection = {
+      operationId: "collection",
+      type: "collection",
+      action: "upsert",
+      datetime: datetime(1),
+      key: { id: "favorites" },
+      payload: { name: "Favorites", icon: "star" },
+    };
+    const item = {
+      operationId: "saved-manga",
+      type: "savedManga",
+      action: "upsert",
+      datetime: datetime(2),
+      key: { pluginId: "source-1", mangaId: "manga-1" },
+      payload: {
+        updates: true,
+        latestChapter: { id: "chapter-1" },
+        collectionId: "favorites",
+      },
+    };
+
+    const first = pull([collection, item], null, 1);
+    expect(first.results.map(({ status }) => status)).toEqual([
+      "applied",
+      "applied",
+    ]);
+    expect(first.changes).toMatchObject([
+      {
+        type: "collection",
+        key: collection.key,
+        payload: collection.payload,
+        revision: "1",
+      },
+    ]);
+    const second = pull([], first.nextCursor, 1);
+    expect(second.changes).toMatchObject([
+      {
+        type: "savedManga",
+        payload: { collectionId: "favorites" },
+        revision: "2",
+      },
+    ]);
+    expect(second.hasMore).toBe(false);
+    expect(pull([], null, 100, "other").changes).toEqual([]);
+
+    const { payload: _payload, ...collectionKey } = collection;
+    const { collectionId: _collectionId, ...defaultPayload } = item.payload;
+    const moved = pull(
+      [
+        { ...item, datetime: datetime(3), payload: defaultPayload },
         {
-          type: "plugin",
-          action: "upsert",
-          payload: { url: "https://example.com/legacy", type: "js" },
-          revision: "1",
+          ...item,
+          datetime: datetime(4),
+          payload: { ...item.payload, collectionId: "" },
         },
-        { type: "plugin", action: "delete", revision: "2" },
-      ]);
-      const pluginColumns = connection
-        .query("PRAGMA table_info(plugins)")
-        .all() as {
-        name: string;
-        dflt_value: string | null;
-      }[];
-      expect(
-        connection.query("PRAGMA table_info(browsableplugins)").all(),
-      ).toEqual(pluginColumns);
-      expect(
-        pluginColumns.find((column) => column.name === "type")?.dflt_value,
-      ).toBeNull();
-      const inserted = upgraded.sync(
-        "reader",
-        {
-          cursor: original.nextCursor,
-          mutations: [
-            {
-              ...plugin("browsable", 3),
-              type: "browsableplugin",
-              payload: { url: "https://example.com/browsable", type: "custom" },
-            },
-          ],
-        },
-        100,
-      );
-      expect(inserted.results[0]?.status).toBe("applied");
-      upgraded.close();
-      upgraded = createStore(filename, secret);
-      expect(
-        upgraded.sync(
-          "reader",
-          { cursor: original.nextCursor, mutations: [] },
-          100,
-        ).changes,
-      ).toEqual(inserted.changes);
-      expect(
-        connection
-          .query("SELECT count(*) AS count FROM __drizzle_migrations")
-          .get(),
-      ).toEqual({ count: 3 });
-    } finally {
-      upgraded?.close();
-      connection.close();
-      rmSync(directory, { recursive: true, force: true });
-    }
+        { ...collectionKey, action: "delete" },
+        collection,
+      ],
+      second.nextCursor,
+    );
+    expect(moved.results.map(({ status }) => status)).toEqual([
+      "applied",
+      "invalid",
+      "applied",
+      "ignored",
+    ]);
+    expect(moved.results[3]?.current).toMatchObject({
+      action: "delete",
+      revision: "4",
+    });
+    expect(moved.changes).toMatchObject([
+      { type: "savedManga", payload: { collectionId: null } },
+      { type: "collection", action: "delete", key: collection.key },
+    ]);
+    expect(pull([collection], null, 100, "other").results[0]?.status).toBe(
+      "applied",
+    );
   });
 
   test("newer wins, equal deletes win, tombstones survive and newer upserts restore", () => {
@@ -293,7 +270,7 @@ describe("sync protocol", () => {
       operationId: "delete",
       type: "progress",
       action: "delete",
-      key: { sourceId: "source-1", mangaId: "manga-1" },
+      key: { pluginId: "source-1", mangaId: "manga-1" },
       datetime: datetime(10),
     };
     expect(pull([deletion]).changes[0]?.action).toBe("delete");
@@ -384,7 +361,7 @@ describe("sync protocol", () => {
     expect(rejected.results[0]?.current).toEqual({
       type: "progress",
       action: "delete",
-      key: { sourceId: "source-1", mangaId: "manga-3" },
+      key: { pluginId: "source-1", mangaId: "manga-3" },
       datetime: datetime(10),
       revision: "4",
     });
@@ -417,10 +394,10 @@ describe("sync protocol", () => {
       progress("progress", 2),
       {
         operationId: "library",
-        type: "library",
+        type: "savedManga",
         action: "upsert",
         datetime: datetime(2),
-        key: { sourceId: "source-1", mangaId: "manga-1" },
+        key: { pluginId: "source-1", mangaId: "manga-1" },
         payload: { updates: true, latestChapter: { id: "chapter-2" } },
       },
     ]);
@@ -429,7 +406,7 @@ describe("sync protocol", () => {
         operationId: "remove-plugin",
         type: "plugin",
         action: "delete",
-        key: { sourceId: "source-1" },
+        key: { pluginId: "source-1" },
         datetime: datetime(3),
       },
     ]);
@@ -442,7 +419,7 @@ describe("sync protocol", () => {
     ).toEqual([
       ["progress", "clear", "1"],
       ["progress", "upsert", "3"],
-      ["library", "upsert", "4"],
+      ["savedManga", "upsert", "4"],
       ["plugin", "delete", "5"],
     ]);
   });
@@ -544,17 +521,17 @@ describe("sync protocol", () => {
         query.trimStart().toLowerCase().startsWith("select "),
       ).length;
     const mutations = Array.from({ length: 1000 }, (_, index): Mutation => {
-      const key = { sourceId: `source-${index}`, mangaId: `manga-${index}` };
+      const key = { pluginId: `source-${index}`, mangaId: `manga-${index}` };
 
       if (index % 3 === 0)
         return {
           ...plugin(`plugin-${index}`, index),
-          key: { sourceId: key.sourceId },
+          key: { pluginId: key.pluginId },
         };
       if (index % 3 === 1)
         return {
           operationId: `library-${index}`,
-          type: "library",
+          type: "savedManga",
           action: "upsert",
           datetime: datetime(index),
           key,
@@ -640,7 +617,7 @@ describe("sync protocol", () => {
         action: "upsert",
         revision: "2",
         datetime: datetime(50),
-        key: { sourceId: "source-1", mangaId: "future" },
+        key: { pluginId: "source-1", mangaId: "future" },
         payload: { chapterId: "chapter-1", chapterTitle: null, page: 50 },
       },
       {
@@ -654,7 +631,7 @@ describe("sync protocol", () => {
         action: "upsert",
         revision: "7",
         datetime: datetime(31),
-        key: { sourceId: "source-1", mangaId: "shared" },
+        key: { pluginId: "source-1", mangaId: "shared" },
         payload: { chapterId: "chapter-1", chapterTitle: null, page: 31 },
       },
     ]);
@@ -689,7 +666,7 @@ describe("sync protocol", () => {
       },
       { ...progress("fractional-date", 1), datetime: datetime(1) + 0.5 },
       { ...progress("bad-type", 1), type: "unknown" },
-      { ...clear("bad-clear", 1), key: { sourceId: "x", mangaId: "y" } },
+      { ...clear("bad-clear", 1), key: { pluginId: "x", mangaId: "y" } },
       { ...plugin("bad-url", 1), payload: { url: "invalid" } },
       progress("valid", 2),
     ]);
@@ -772,12 +749,8 @@ describe("sync protocol", () => {
         payload: { ...plugin("", 1).payload, type: "x".repeat(65) },
       },
       {
-        ...plugin("oversized-browsable", 1),
-        type: "browsableplugin",
-        payload: {
-          url: "https://example.com/browsable",
-          type: "x".repeat(65),
-        },
+        ...browsablePlugin("oversized-browsable", 1),
+        payload: { ...browsablePlugin("", 1).payload, type: "x".repeat(65) },
       },
       {
         ...progress("oversized-title", 1),
@@ -788,10 +761,10 @@ describe("sync protocol", () => {
       },
       {
         operationId: "oversized-latest-title",
-        type: "library",
+        type: "savedManga",
         action: "upsert",
         datetime: datetime(1),
-        key: { sourceId: "source-1", mangaId: "manga-1" },
+        key: { pluginId: "source-1", mangaId: "manga-1" },
         payload: {
           updates: true,
           latestChapter: { id: "chapter-1", title: "x".repeat(1025) },
@@ -824,10 +797,10 @@ describe("sync protocol", () => {
   test("latestChapter accepts optional fields, round-trips JSON, and rejects invalid shapes", () => {
     const libraryItem = (latestChapter: unknown, seconds = 1) => ({
       operationId: "library",
-      type: "library",
+      type: "savedManga",
       action: "upsert",
       datetime: datetime(seconds),
-      key: { sourceId: "source-1", mangaId: "manga-1" },
+      key: { pluginId: "source-1", mangaId: "manga-1" },
       payload: { updates: true, latestChapter },
     });
     const invalid = pull(
@@ -863,10 +836,10 @@ describe("sync protocol", () => {
       [
         {
           operationId: "delete-library",
-          type: "library",
+          type: "savedManga",
           action: "delete",
           datetime: datetime(2),
-          key: { sourceId: "source-1", mangaId: "manga-1" },
+          key: { pluginId: "source-1", mangaId: "manga-1" },
         },
       ],
       minimal.nextCursor,
@@ -928,10 +901,10 @@ describe("sync protocol", () => {
     const connection = new Database(filename);
     const libraryItem = (seconds: number): Mutation => ({
       operationId: "library",
-      type: "library",
+      type: "savedManga",
       action: "upsert",
       datetime: datetime(seconds),
-      key: { sourceId: "source-1", mangaId: "manga-1" },
+      key: { pluginId: "source-1", mangaId: "manga-1" },
       payload: {
         updates: seconds === 2,
         latestChapter: {
@@ -967,7 +940,7 @@ describe("sync protocol", () => {
       ]);
       for (const change of response.changes)
         expect(change).not.toHaveProperty("operationId");
-      for (const table of ["accounts", "plugins", "library", "progress"]) {
+      for (const table of ["accounts", "plugins", "saved_manga", "progress"]) {
         expect(
           connection.query(`SELECT count(*) AS count FROM ${table}`).get(),
         ).toEqual({ count: 1 });
@@ -1002,7 +975,9 @@ describe("sync protocol", () => {
         url: "https://example.com/latest",
       });
       expect(
-        connection.query("SELECT updates, latest_chapter FROM library").get(),
+        connection
+          .query("SELECT updates, latest_chapter FROM saved_manga")
+          .get(),
       ).toEqual({
         updates: 1,
         latest_chapter: JSON.stringify({
@@ -1015,7 +990,7 @@ describe("sync protocol", () => {
       diskStore = createStore(filename, secret);
       const restoredLibrary = diskStore
         .sync("reader", { cursor: null, mutations: [] }, 100)
-        .changes.find((change) => change.type === "library");
+        .changes.find((change) => change.type === "savedManga");
       expect(restoredLibrary).toMatchObject({
         payload: {
           updates: true,
@@ -1030,7 +1005,7 @@ describe("sync protocol", () => {
         type: "progress",
         action: "delete",
         datetime: datetime(2),
-        key: { sourceId: "source-1", mangaId: "manga-1" },
+        key: { pluginId: "source-1", mangaId: "manga-1" },
       };
       const deleted = diskStore.sync(
         "reader",
@@ -1121,15 +1096,22 @@ describe("HTTP authentication and request validation", () => {
   afterEach(async () => {
     await app.stop();
   });
-  const post = (endpoint: string, body: unknown, token?: string) =>
+  const request = (
+    method: "POST" | "PUT",
+    endpoint: string,
+    body: unknown,
+    token?: string,
+  ) =>
     fetch(new URL(endpoint, app.server!.url), {
-      method: "POST",
+      method,
       headers: {
         "content-type": "application/json",
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(body),
     });
+  const post = (endpoint: string, body: unknown, token?: string) =>
+    request("POST", endpoint, body, token);
   const login = async () => {
     const response = await post("/auth/login", {
       username: "reader",
@@ -1153,14 +1135,7 @@ describe("HTTP authentication and request validation", () => {
     const token = await authenticate();
     const mutations = [
       plugin("plugin", 1),
-      {
-        ...plugin("browsable", 1),
-        type: "browsableplugin",
-        payload: {
-          url: "https://example.com/browsable",
-          type: "custom",
-        },
-      },
+      browsablePlugin("browsable", 1),
       {
         ...plugin("missing-type", 2),
         payload: { url: "https://example.com/invalid" },
@@ -1189,7 +1164,7 @@ describe("HTTP authentication and request validation", () => {
             type: "browsableplugin",
             action: "delete",
             datetime: datetime(2),
-            key: { sourceId: "source-1" },
+            key: { pluginId: "source-1" },
           },
         ],
       },
@@ -1199,6 +1174,79 @@ describe("HTTP authentication and request validation", () => {
     expect((await removed.json()).changes).toMatchObject([
       { type: "browsableplugin", action: "delete" },
     ]);
+  });
+
+  test("snapshot routes authenticate and handle mixed-plugin batches in request order", async () => {
+    const token = await authenticate();
+    const update = (body: unknown, accessToken?: string) =>
+      request("PUT", "/snapshot", body, accessToken);
+    const fetchSnapshots = (body: unknown, accessToken?: string) =>
+      post("/snapshot", body, accessToken);
+    const catalog = {
+      pluginId: "catalog",
+      manga: {
+        id: "manga-1",
+        title: "Title",
+        cover: "/cover.jpg",
+        status: 1,
+        meta: "Metadata",
+        latestChapter: {
+          id: "chapter-1",
+          locked: false,
+          localizations: { ja: { title: "第一話" } },
+        },
+        localizations: {
+          ja: { title: "題名", status: 2, latestChapter: { id: "chapter-2" } },
+        },
+      },
+    };
+    const other = {
+      pluginId: "other",
+      manga: { id: "manga-1", title: "Other" },
+    };
+    const extra = { pluginId: "other", manga: { id: "manga-2" } };
+    const lookup = [
+      { pluginId: "catalog", mangaId: "manga-2" },
+      { pluginId: other.pluginId, mangaId: other.manga.id },
+      { pluginId: catalog.pluginId, mangaId: catalog.manga.id },
+    ];
+
+    expect((await update([catalog, other])).status).toBe(401);
+    expect((await fetchSnapshots(lookup)).status).toBe(401);
+    expect(
+      (
+        await update(
+          [catalog, { pluginId: "other", manga: { id: "invalid", status: 3 } }],
+          token,
+        )
+      ).status,
+    ).toBe(400);
+    expect(await (await fetchSnapshots(lookup, token)).json()).toEqual([]);
+    expect((await fetchSnapshots([{ mangaId: "manga-1" }], token)).status).toBe(
+      400,
+    );
+
+    const uploaded = await update([catalog, other, extra], token);
+    expect(uploaded.status).toBe(204);
+    expect(await uploaded.text()).toBe("");
+    const fetched = await fetchSnapshots(lookup, token);
+    expect(fetched.status).toBe(200);
+    expect(await fetched.json()).toEqual([other, catalog]);
+
+    const replacement = {
+      pluginId: catalog.pluginId,
+      manga: { id: catalog.manga.id, title: "Updated" },
+    };
+    expect((await update([replacement], token)).status).toBe(204);
+    expect(await (await fetchSnapshots(lookup, token)).json()).toEqual([
+      other,
+      replacement,
+    ]);
+    expect(
+      await (
+        await post("/sync", { cursor: null, mutations: [] }, token)
+      ).json(),
+    ).toMatchObject({ changes: [] });
   });
 
   test("login issues a refresh JWT and refresh issues an access JWT with configured lifetimes", async () => {
@@ -1483,7 +1531,7 @@ describe("user configuration and startup", () => {
           connection.close();
         }
       };
-      expect(migrationCount()).toEqual({ count: 3 });
+      expect(migrationCount()).toEqual({ count: 1 });
       for (const username of ["reader", "hashed-reader"]) {
         const login = await authenticate(username, "change-me");
         expect(login.status).toBe(200);
@@ -1509,7 +1557,7 @@ describe("user configuration and startup", () => {
       }
       await app.stop();
       app = createApp(loaded).listen({ hostname: "127.0.0.1", port: 0 });
-      expect(migrationCount()).toEqual({ count: 3 });
+      expect(migrationCount()).toEqual({ count: 1 });
       expect((await authenticate("reader", "change-me")).status).toBe(200);
     } finally {
       if (app) await app.stop();

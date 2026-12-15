@@ -6,7 +6,7 @@ import {
   text,
 } from "drizzle-orm/sqlite-core";
 
-import type { LatestChapter } from "../protocol";
+import type { LatestChapter, MangaSnapshot } from "../protocol";
 
 export const accounts = sqliteTable("accounts", {
   account: text().primaryKey(),
@@ -17,46 +17,77 @@ export const accounts = sqliteTable("accounts", {
 
 const itemColumns = () => ({
   account: text().notNull(),
-  sourceId: text("source_id").notNull(),
+  pluginId: text("plugin_id").notNull(),
   revision: integer().notNull(),
   datetime: integer().notNull(),
   deleted: integer({ mode: "boolean" }).notNull(),
 });
 
-const pluginColumns = () => ({
-  ...itemColumns(),
-  url: text(),
-  type: text(),
-});
-
-export const plugins = sqliteTable("plugins", pluginColumns(), (table) => [
-  primaryKey({ columns: [table.account, table.sourceId] }),
-  index("plugins_sync").on(table.account, table.revision),
-]);
+export const plugins = sqliteTable(
+  "plugins",
+  {
+    ...itemColumns(),
+    url: text(),
+    type: text(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.account, table.pluginId] }),
+    index("plugins_sync").on(table.account, table.revision),
+  ],
+);
 
 export const browsableplugins = sqliteTable(
   "browsableplugins",
-  pluginColumns(),
+  {
+    ...itemColumns(),
+    data: text(),
+    type: text(),
+  },
   (table) => [
-    primaryKey({ columns: [table.account, table.sourceId] }),
+    primaryKey({ columns: [table.account, table.pluginId] }),
     index("browsableplugins_sync").on(table.account, table.revision),
   ],
 );
 
-export const library = sqliteTable(
-  "library",
+export const savedManga = sqliteTable(
+  "saved_manga",
   {
     ...itemColumns(),
     mangaId: text("manga_id").notNull(),
+    collectionId: text("collection_id"),
     updates: integer({ mode: "boolean" }),
     latestChapter: text("latest_chapter", {
       mode: "json",
     }).$type<LatestChapter>(),
   },
   (table) => [
-    primaryKey({ columns: [table.account, table.sourceId, table.mangaId] }),
-    index("library_sync").on(table.account, table.revision),
+    primaryKey({ columns: [table.account, table.pluginId, table.mangaId] }),
+    index("saved_manga_sync").on(table.account, table.revision),
   ],
+);
+
+export const collections = sqliteTable(
+  "collections",
+  {
+    ...itemColumns(),
+    id: text().notNull(),
+    name: text(),
+    icon: text(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.account, table.id] }),
+    index("collections_sync").on(table.account, table.revision),
+  ],
+);
+
+export const mangaSnapshots = sqliteTable(
+  "manga_snapshots",
+  {
+    pluginId: text("plugin_id").notNull(),
+    mangaId: text("manga_id").notNull(),
+    data: text({ mode: "json" }).$type<MangaSnapshot>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.pluginId, table.mangaId] })],
 );
 
 export const progress = sqliteTable(
@@ -69,7 +100,7 @@ export const progress = sqliteTable(
     page: integer(),
   },
   (table) => [
-    primaryKey({ columns: [table.account, table.sourceId, table.mangaId] }),
+    primaryKey({ columns: [table.account, table.pluginId, table.mangaId] }),
     index("progress_sync").on(table.account, table.revision),
   ],
 );

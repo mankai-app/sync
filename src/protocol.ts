@@ -3,12 +3,14 @@ import { TypeCompiler } from "elysia/type-system";
 
 const id = t.String({ minLength: 1, maxLength: 512 });
 
-const pluginKey = t.Object({ sourceId: id }, { additionalProperties: false });
+const pluginKey = t.Object({ pluginId: id }, { additionalProperties: false });
 
 const mangaKey = t.Object(
-  { sourceId: id, mangaId: id },
+  { pluginId: id, mangaId: id },
   { additionalProperties: false },
 );
+
+const collectionKey = t.Object({ id }, { additionalProperties: false });
 
 const common = {
   operationId: t.String({ minLength: 1, maxLength: 128 }),
@@ -18,6 +20,14 @@ const common = {
 const pluginPayload = t.Object(
   {
     url: t.String({ format: "uri", maxLength: 16384 }),
+    type: t.String({ maxLength: 64 }),
+  },
+  { additionalProperties: false },
+);
+
+const browsablePluginPayload = t.Object(
+  {
+    data: t.String({ maxLength: 16384 }),
     type: t.String({ maxLength: 64 }),
   },
   { additionalProperties: false },
@@ -33,8 +43,20 @@ const latestChapterSchema = t.Object(
 );
 export type LatestChapter = Static<typeof latestChapterSchema>;
 
-const libraryPayload = t.Object(
-  { updates: t.Boolean(), latestChapter: latestChapterSchema },
+const savedMangaPayload = t.Object(
+  {
+    updates: t.Boolean(),
+    latestChapter: latestChapterSchema,
+    collectionId: t.Optional(t.Union([id, t.Null()])),
+  },
+  { additionalProperties: false },
+);
+
+const collectionPayload = t.Object(
+  {
+    name: t.String({ maxLength: 1024 }),
+    icon: t.String({ maxLength: 16384 }),
+  },
   { additionalProperties: false },
 );
 
@@ -64,17 +86,27 @@ const mutationSchema = t.Union([
       type: t.Literal("browsableplugin"),
       action: t.Literal("upsert"),
       key: pluginKey,
-      payload: pluginPayload,
+      payload: browsablePluginPayload,
     },
     { additionalProperties: false },
   ),
   t.Object(
     {
       ...common,
-      type: t.Literal("library"),
+      type: t.Literal("savedManga"),
       action: t.Literal("upsert"),
       key: mangaKey,
-      payload: libraryPayload,
+      payload: savedMangaPayload,
+    },
+    { additionalProperties: false },
+  ),
+  t.Object(
+    {
+      ...common,
+      type: t.Literal("collection"),
+      action: t.Literal("upsert"),
+      key: collectionKey,
+      payload: collectionPayload,
     },
     { additionalProperties: false },
   ),
@@ -109,9 +141,18 @@ const mutationSchema = t.Union([
   t.Object(
     {
       ...common,
-      type: t.Union([t.Literal("library"), t.Literal("progress")]),
+      type: t.Union([t.Literal("savedManga"), t.Literal("progress")]),
       action: t.Literal("delete"),
       key: mangaKey,
+    },
+    { additionalProperties: false },
+  ),
+  t.Object(
+    {
+      ...common,
+      type: t.Literal("collection"),
+      action: t.Literal("delete"),
+      key: collectionKey,
     },
     { additionalProperties: false },
   ),
@@ -137,10 +178,11 @@ export type Result = {
 };
 
 export type Target =
-  | { type: "plugin" | "browsableplugin"; key: { sourceId: string } }
+  | { type: "plugin" | "browsableplugin"; key: { pluginId: string } }
+  | { type: "collection"; key: { id: string } }
   | {
-      type: "library" | "progress";
-      key: { sourceId: string; mangaId: string };
+      type: "savedManga" | "progress";
+      key: { pluginId: string; mangaId: string };
     };
 
 export const syncRequestSchema = (pageSize: number, maxMutations: number) =>
@@ -155,5 +197,58 @@ export const syncRequestSchema = (pageSize: number, maxMutations: number) =>
   );
 
 export type SyncRequest = Static<ReturnType<typeof syncRequestSchema>>;
+
+const snapshotChapter = t.Object(
+  {
+    ...latestChapterSchema.properties,
+    localizations: t.Optional(
+      t.Record(
+        t.String(),
+        t.Object(
+          { title: t.Optional(t.String()) },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const mangaFields = {
+  title: t.Optional(t.String()),
+  cover: t.Optional(t.String()),
+  status: t.Optional(t.Union([t.Literal(0), t.Literal(1), t.Literal(2)])),
+  latestChapter: t.Optional(snapshotChapter),
+  meta: t.Optional(t.String()),
+};
+
+const mangaSnapshot = t.Object(
+  {
+    id,
+    ...mangaFields,
+    localizations: t.Optional(
+      t.Record(
+        t.String(),
+        t.Object(mangaFields, { additionalProperties: false }),
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+const mangaSnapshotEntry = t.Object(
+  { pluginId: id, manga: mangaSnapshot },
+  { additionalProperties: false },
+);
+
+export type MangaKey = Static<typeof mangaKey>;
+export type MangaSnapshot = Static<typeof mangaSnapshot>;
+export type MangaSnapshotEntry = Static<typeof mangaSnapshotEntry>;
+
+export const updateMangaSnapshotsSchema = (maxItems: number) =>
+  t.Array(mangaSnapshotEntry, { maxItems });
+
+export const fetchMangaSnapshotsSchema = (maxItems: number) =>
+  t.Array(mangaKey, { maxItems });
 
 export class SyncError extends Error {}

@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "8fe96f8f-9094-4f00-ba2b-c7704c7aec27",
+  "id": "f92939d3-9e4b-4945-8e86-cdcdd3bb4d5d",
   "prevIds": [
-    "0ff7f797-7ba8-4efe-acc1-f49e59a5cc13"
+    "00000000-0000-0000-0000-000000000000"
   ],
   "ddl": [
     {
@@ -15,7 +15,11 @@
       "entityType": "tables"
     },
     {
-      "name": "library",
+      "name": "collections",
+      "entityType": "tables"
+    },
+    {
+      "name": "manga_snapshots",
       "entityType": "tables"
     },
     {
@@ -24,6 +28,10 @@
     },
     {
       "name": "progress",
+      "entityType": "tables"
+    },
+    {
+      "name": "saved_manga",
       "entityType": "tables"
     },
     {
@@ -82,7 +90,7 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
-      "name": "source_id",
+      "name": "plugin_id",
       "entityType": "columns",
       "table": "browsableplugins"
     },
@@ -122,7 +130,7 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
-      "name": "url",
+      "name": "data",
       "entityType": "columns",
       "table": "browsableplugins"
     },
@@ -144,7 +152,7 @@
       "generated": null,
       "name": "account",
       "entityType": "columns",
-      "table": "library"
+      "table": "collections"
     },
     {
       "type": "text",
@@ -152,9 +160,9 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
-      "name": "source_id",
+      "name": "plugin_id",
       "entityType": "columns",
-      "table": "library"
+      "table": "collections"
     },
     {
       "type": "integer",
@@ -164,7 +172,7 @@
       "generated": null,
       "name": "revision",
       "entityType": "columns",
-      "table": "library"
+      "table": "collections"
     },
     {
       "type": "integer",
@@ -174,7 +182,7 @@
       "generated": null,
       "name": "datetime",
       "entityType": "columns",
-      "table": "library"
+      "table": "collections"
     },
     {
       "type": "integer",
@@ -184,7 +192,47 @@
       "generated": null,
       "name": "deleted",
       "entityType": "columns",
-      "table": "library"
+      "table": "collections"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
+      "table": "collections"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "name",
+      "entityType": "columns",
+      "table": "collections"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "icon",
+      "entityType": "columns",
+      "table": "collections"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "plugin_id",
+      "entityType": "columns",
+      "table": "manga_snapshots"
     },
     {
       "type": "text",
@@ -194,27 +242,17 @@
       "generated": null,
       "name": "manga_id",
       "entityType": "columns",
-      "table": "library"
-    },
-    {
-      "type": "integer",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "updates",
-      "entityType": "columns",
-      "table": "library"
+      "table": "manga_snapshots"
     },
     {
       "type": "text",
-      "notNull": false,
+      "notNull": true,
       "autoincrement": false,
       "default": null,
       "generated": null,
-      "name": "latest_chapter",
+      "name": "data",
       "entityType": "columns",
-      "table": "library"
+      "table": "manga_snapshots"
     },
     {
       "type": "text",
@@ -232,7 +270,7 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
-      "name": "source_id",
+      "name": "plugin_id",
       "entityType": "columns",
       "table": "plugins"
     },
@@ -302,7 +340,7 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
-      "name": "source_id",
+      "name": "plugin_id",
       "entityType": "columns",
       "table": "progress"
     },
@@ -377,9 +415,99 @@
       "table": "progress"
     },
     {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "account",
+      "entityType": "columns",
+      "table": "saved_manga"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "plugin_id",
+      "entityType": "columns",
+      "table": "saved_manga"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "revision",
+      "entityType": "columns",
+      "table": "saved_manga"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "datetime",
+      "entityType": "columns",
+      "table": "saved_manga"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "deleted",
+      "entityType": "columns",
+      "table": "saved_manga"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "manga_id",
+      "entityType": "columns",
+      "table": "saved_manga"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "collection_id",
+      "entityType": "columns",
+      "table": "saved_manga"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "updates",
+      "entityType": "columns",
+      "table": "saved_manga"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "latest_chapter",
+      "entityType": "columns",
+      "table": "saved_manga"
+    },
+    {
       "columns": [
         "account",
-        "source_id"
+        "plugin_id"
       ],
       "nameExplicit": false,
       "name": "browsableplugins_pk",
@@ -389,18 +517,27 @@
     {
       "columns": [
         "account",
-        "source_id",
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "collections_pk",
+      "entityType": "pks",
+      "table": "collections"
+    },
+    {
+      "columns": [
+        "plugin_id",
         "manga_id"
       ],
       "nameExplicit": false,
-      "name": "library_pk",
+      "name": "manga_snapshots_pk",
       "entityType": "pks",
-      "table": "library"
+      "table": "manga_snapshots"
     },
     {
       "columns": [
         "account",
-        "source_id"
+        "plugin_id"
       ],
       "nameExplicit": false,
       "name": "plugins_pk",
@@ -410,13 +547,24 @@
     {
       "columns": [
         "account",
-        "source_id",
+        "plugin_id",
         "manga_id"
       ],
       "nameExplicit": false,
       "name": "progress_pk",
       "entityType": "pks",
       "table": "progress"
+    },
+    {
+      "columns": [
+        "account",
+        "plugin_id",
+        "manga_id"
+      ],
+      "nameExplicit": false,
+      "name": "saved_manga_pk",
+      "entityType": "pks",
+      "table": "saved_manga"
     },
     {
       "columns": [
@@ -459,9 +607,9 @@
       "isUnique": false,
       "where": null,
       "origin": "manual",
-      "name": "library_sync",
+      "name": "collections_sync",
       "entityType": "indexes",
-      "table": "library"
+      "table": "collections"
     },
     {
       "columns": [
@@ -498,6 +646,24 @@
       "name": "progress_sync",
       "entityType": "indexes",
       "table": "progress"
+    },
+    {
+      "columns": [
+        {
+          "value": "account",
+          "isExpression": false
+        },
+        {
+          "value": "revision",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "saved_manga_sync",
+      "entityType": "indexes",
+      "table": "saved_manga"
     }
   ],
   "renames": []

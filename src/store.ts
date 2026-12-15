@@ -11,13 +11,17 @@ import {
   accounts,
   plugins,
   browsableplugins,
-  library,
+  collections,
+  mangaSnapshots,
+  savedManga,
   progress,
 } from "./db/schema";
 import {
   mutationValidator,
   SyncError,
   type Change,
+  type MangaKey,
+  type MangaSnapshotEntry,
   type Mutation,
   type Result,
   type SyncRequest,
@@ -29,7 +33,7 @@ type Cursor = { account: string; after: number };
 const targetKey = (target: Target) =>
   JSON.stringify([
     target.type,
-    target.key.sourceId,
+    "id" in target.key ? target.key.id : target.key.pluginId,
     "mangaId" in target.key ? target.key.mangaId : null,
   ]);
 
@@ -40,14 +44,11 @@ const metadata = (row: Metadata) => ({
   datetime: row.datetime,
 });
 
-function pluginChange(
-  row: typeof plugins.$inferSelect,
-  type: "plugin" | "browsableplugin",
-): Change {
+function pluginChange(row: typeof plugins.$inferSelect): Change {
   const base = {
     ...metadata(row),
-    type,
-    key: { sourceId: row.sourceId },
+    type: "plugin" as const,
+    key: { pluginId: row.pluginId },
   };
 
   return row.deleted
@@ -59,11 +60,13 @@ function pluginChange(
       };
 }
 
-function libraryChange(row: typeof library.$inferSelect): Change {
+function browsablePluginChange(
+  row: typeof browsableplugins.$inferSelect,
+): Change {
   const base = {
     ...metadata(row),
-    type: "library" as const,
-    key: { sourceId: row.sourceId, mangaId: row.mangaId },
+    type: "browsableplugin" as const,
+    key: { pluginId: row.pluginId },
   };
 
   return row.deleted
@@ -71,7 +74,43 @@ function libraryChange(row: typeof library.$inferSelect): Change {
     : {
         ...base,
         action: "upsert",
-        payload: { updates: row.updates!, latestChapter: row.latestChapter! },
+        payload: { data: row.data!, type: row.type! },
+      };
+}
+
+function collectionChange(row: typeof collections.$inferSelect): Change {
+  const base = {
+    ...metadata(row),
+    type: "collection" as const,
+    key: { id: row.id },
+  };
+
+  return row.deleted
+    ? { ...base, action: "delete" }
+    : {
+        ...base,
+        action: "upsert",
+        payload: { name: row.name!, icon: row.icon! },
+      };
+}
+
+function savedMangaChange(row: typeof savedManga.$inferSelect): Change {
+  const base = {
+    ...metadata(row),
+    type: "savedManga" as const,
+    key: { pluginId: row.pluginId, mangaId: row.mangaId },
+  };
+
+  return row.deleted
+    ? { ...base, action: "delete" }
+    : {
+        ...base,
+        action: "upsert",
+        payload: {
+          updates: row.updates!,
+          latestChapter: row.latestChapter!,
+          collectionId: row.collectionId,
+        },
       };
 }
 
@@ -79,7 +118,7 @@ function progressChange(row: typeof progress.$inferSelect): Change {
   const base = {
     ...metadata(row),
     type: "progress" as const,
-    key: { sourceId: row.sourceId, mangaId: row.mangaId },
+    key: { pluginId: row.pluginId, mangaId: row.mangaId },
   };
 
   return row.deleted
@@ -116,7 +155,14 @@ export function createStore(filename: string, secret: string) {
   const db = drizzle({
     client: sqlite,
     relations: defineRelations(
-      { accounts, plugins, browsableplugins, library, progress },
+      {
+        accounts,
+        plugins,
+        browsableplugins,
+        collections,
+        savedManga,
+        progress,
+      },
       (r) => ({
         accounts: {
           plugins: r.many.plugins({
@@ -127,9 +173,13 @@ export function createStore(filename: string, secret: string) {
             from: r.accounts.account,
             to: r.browsableplugins.account,
           }),
-          library: r.many.library({
+          collections: r.many.collections({
             from: r.accounts.account,
-            to: r.library.account,
+            to: r.collections.account,
+          }),
+          savedManga: r.many.savedManga({
+            from: r.accounts.account,
+            to: r.savedManga.account,
           }),
           progress: r.many.progress({
             from: r.accounts.account,
@@ -203,38 +253,57 @@ export function createStore(filename: string, secret: string) {
 
         // Clients send epoch milliseconds; validate the integer without altering it.
         const mutations = request.mutations.map(
-          (input): Mutation | undefined =>
-            mutationValidator.Check(input) &&
-            Number.isSafeInteger(input.datetime)
-              ? input
-              : undefined,
+          (input): Mutation | undefined => {
+            if (
+              !mutationValidator.Check(input) ||
+              !Number.isSafeInteger(input.datetime)
+            )
+              return;
+
+            if (input.type === "savedManga" && input.action === "upsert")
+              return {
+                ...input,
+                payload: {
+                  ...input.payload,
+                  collectionId: input.payload.collectionId ?? null,
+                },
+              };
+
+            return input;
+          },
         );
 
         const keys = {
           plugin: [] as string[],
           browsableplugin: [] as string[],
-          library: [] as SQL[],
+          collection: [] as string[],
+          savedManga: [] as SQL[],
           progress: [] as SQL[],
         };
 
         for (const mutation of mutations) {
           if (!mutation || mutation.action === "clear") continue;
 
-          if (mutation.type === "plugin" || mutation.type === "browsableplugin")
-            keys[mutation.type].push(mutation.key.sourceId);
+          if (mutation.type === "collection")
+            keys.collection.push(mutation.key.id);
+          else if (
+            mutation.type === "plugin" ||
+            mutation.type === "browsableplugin"
+          )
+            keys[mutation.type].push(mutation.key.pluginId);
           else
             keys[mutation.type].push(
-              sql`(${mutation.key.sourceId}, ${mutation.key.mangaId})`,
+              sql`(${mutation.key.pluginId}, ${mutation.key.mangaId})`,
             );
         }
 
-        // Match each source/manga pair together, rather than unrelated combinations of IDs.
+        // Match each plugin and manga ID as a pair.
         const matchKeys = (
-          table: typeof library | typeof progress,
+          table: typeof savedManga | typeof progress,
           pairs: SQL[],
         ) =>
           pairs.length
-            ? sql`(${table.sourceId}, ${table.mangaId}) in (${sql.join(pairs, sql`, `)})`
+            ? sql`(${table.pluginId}, ${table.mangaId}) in (${sql.join(pairs, sql`, `)})`
             : sql`false`;
 
         // First read: account metadata and all mutation targets in one SQL statement.
@@ -242,12 +311,13 @@ export function createStore(filename: string, secret: string) {
           .findFirst({
             where: { account },
             with: {
-              plugins: { where: { sourceId: { in: keys.plugin } } },
+              plugins: { where: { pluginId: { in: keys.plugin } } },
               browsableplugins: {
-                where: { sourceId: { in: keys.browsableplugin } },
+                where: { pluginId: { in: keys.browsableplugin } },
               },
-              library: {
-                where: { RAW: (table) => matchKeys(table, keys.library) },
+              collections: { where: { id: { in: keys.collection } } },
+              savedManga: {
+                where: { RAW: (table) => matchKeys(table, keys.savedManga) },
               },
               progress: {
                 where: { RAW: (table) => matchKeys(table, keys.progress) },
@@ -270,11 +340,10 @@ export function createStore(filename: string, secret: string) {
         const currentRows = new Map<string, Change>();
 
         for (const change of [
-          ...(loaded?.plugins ?? []).map((row) => pluginChange(row, "plugin")),
-          ...(loaded?.browsableplugins ?? []).map((row) =>
-            pluginChange(row, "browsableplugin"),
-          ),
-          ...(loaded?.library ?? []).map(libraryChange),
+          ...(loaded?.plugins ?? []).map(pluginChange),
+          ...(loaded?.browsableplugins ?? []).map(browsablePluginChange),
+          ...(loaded?.collections ?? []).map(collectionChange),
+          ...(loaded?.savedManga ?? []).map(savedMangaChange),
           ...(loaded?.progress ?? []).map(progressChange),
         ]) {
           if (change.action !== "clear")
@@ -333,10 +402,7 @@ export function createStore(filename: string, secret: string) {
 
           if (!mutation) return { operationId, status: "invalid" };
 
-          const target: Target | undefined =
-            mutation.action === "clear"
-              ? undefined
-              : ({ type: mutation.type, key: mutation.key } as Target);
+          const target = mutation.action === "clear" ? undefined : mutation;
 
           const existing = target ? current(target) : clearChange(state);
           // Newer datetimes win; ties favor deletes. Identical retries remain ignored.
@@ -381,67 +447,88 @@ export function createStore(filename: string, secret: string) {
           } else {
             const base = {
               account,
-              sourceId: mutation.key.sourceId,
               revision,
               datetime: mutation.datetime,
               deleted: mutation.action === "delete",
             };
 
-            if (
-              mutation.type === "plugin" ||
-              mutation.type === "browsableplugin"
-            ) {
-              const table =
-                mutation.type === "plugin" ? plugins : browsableplugins;
+            if (mutation.type === "plugin") {
               const row = {
                 ...base,
-                url: mutation.action === "upsert" ? mutation.payload.url : null,
-                type:
-                  mutation.action === "upsert" ? mutation.payload.type : null,
+                pluginId: mutation.key.pluginId,
+                ...(mutation.action === "upsert"
+                  ? mutation.payload
+                  : { url: null, type: null }),
               };
 
-              tx.insert(table)
+              tx.insert(plugins)
                 .values(row)
                 .onConflictDoUpdate({
-                  target: [table.account, table.sourceId],
+                  target: [plugins.account, plugins.pluginId],
                   set: row,
                 })
                 .run();
-            } else if (mutation.type === "library") {
+            } else if (mutation.type === "browsableplugin") {
               const row = {
                 ...base,
-                mangaId: mutation.key.mangaId,
-                updates:
-                  mutation.action === "upsert"
-                    ? mutation.payload.updates
-                    : null,
-                latestChapter:
-                  mutation.action === "upsert"
-                    ? mutation.payload.latestChapter
-                    : null,
+                pluginId: mutation.key.pluginId,
+                ...(mutation.action === "upsert"
+                  ? mutation.payload
+                  : { data: null, type: null }),
               };
 
-              tx.insert(library)
+              tx.insert(browsableplugins)
                 .values(row)
                 .onConflictDoUpdate({
-                  target: [library.account, library.sourceId, library.mangaId],
+                  target: [browsableplugins.account, browsableplugins.pluginId],
+                  set: row,
+                })
+                .run();
+            } else if (mutation.type === "collection") {
+              const row = {
+                ...base,
+                // Collections span plugins. The shared item columns require a value.
+                pluginId: "",
+                id: mutation.key.id,
+                ...(mutation.action === "upsert"
+                  ? mutation.payload
+                  : { name: null, icon: null }),
+              };
+
+              tx.insert(collections)
+                .values(row)
+                .onConflictDoUpdate({
+                  target: [collections.account, collections.id],
+                  set: row,
+                })
+                .run();
+            } else if (mutation.type === "savedManga") {
+              const row = {
+                ...base,
+                ...mutation.key,
+                ...(mutation.action === "upsert"
+                  ? mutation.payload
+                  : { updates: null, latestChapter: null, collectionId: null }),
+              };
+
+              tx.insert(savedManga)
+                .values(row)
+                .onConflictDoUpdate({
+                  target: [
+                    savedManga.account,
+                    savedManga.pluginId,
+                    savedManga.mangaId,
+                  ],
                   set: row,
                 })
                 .run();
             } else {
               const row = {
                 ...base,
-                mangaId: mutation.key.mangaId,
-                chapterId:
-                  mutation.action === "upsert"
-                    ? mutation.payload.chapterId
-                    : null,
-                chapterTitle:
-                  mutation.action === "upsert"
-                    ? mutation.payload.chapterTitle
-                    : null,
-                page:
-                  mutation.action === "upsert" ? mutation.payload.page : null,
+                ...mutation.key,
+                ...(mutation.action === "upsert"
+                  ? mutation.payload
+                  : { chapterId: null, chapterTitle: null, page: null }),
               };
 
               tx.insert(progress)
@@ -449,7 +536,7 @@ export function createStore(filename: string, secret: string) {
                 .onConflictDoUpdate({
                   target: [
                     progress.account,
-                    progress.sourceId,
+                    progress.pluginId,
                     progress.mangaId,
                   ],
                   set: row,
@@ -489,7 +576,12 @@ export function createStore(filename: string, secret: string) {
                       orderBy: { revision: "asc" },
                       limit: limit + 1,
                     },
-                    library: {
+                    collections: {
+                      where: { revision: { gt: after } },
+                      orderBy: { revision: "asc" },
+                      limit: limit + 1,
+                    },
+                    savedManga: {
                       where: { revision: { gt: after } },
                       orderBy: { revision: "asc" },
                       limit: limit + 1,
@@ -504,13 +596,10 @@ export function createStore(filename: string, secret: string) {
                 .sync();
 
         const pending = [
-          ...(pageState?.plugins ?? []).map((row) =>
-            pluginChange(row, "plugin"),
-          ),
-          ...(pageState?.browsableplugins ?? []).map((row) =>
-            pluginChange(row, "browsableplugin"),
-          ),
-          ...(pageState?.library ?? []).map(libraryChange),
+          ...(pageState?.plugins ?? []).map(pluginChange),
+          ...(pageState?.browsableplugins ?? []).map(browsablePluginChange),
+          ...(pageState?.collections ?? []).map(collectionChange),
+          ...(pageState?.savedManga ?? []).map(savedMangaChange),
           ...(pageState?.progress ?? []).map(progressChange),
         ];
 
@@ -537,5 +626,58 @@ export function createStore(filename: string, secret: string) {
     );
   }
 
-  return { sync, close: () => sqlite.close() };
+  function updateMangaSnapshots(snapshots: MangaSnapshotEntry[]) {
+    if (!snapshots.length) return;
+
+    db.insert(mangaSnapshots)
+      .values(
+        snapshots.map(({ pluginId, manga }) => ({
+          pluginId,
+          mangaId: manga.id,
+          data: manga,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [mangaSnapshots.pluginId, mangaSnapshots.mangaId],
+        set: { data: sql`excluded.data` },
+      })
+      .run();
+  }
+
+  function fetchMangaSnapshots(keys: MangaKey[]): MangaSnapshotEntry[] {
+    if (!keys.length) return [];
+
+    const pairs = keys.map(
+      ({ pluginId, mangaId }) => sql`(${pluginId}, ${mangaId})`,
+    );
+    const rows = db
+      .select({
+        pluginId: mangaSnapshots.pluginId,
+        mangaId: mangaSnapshots.mangaId,
+        manga: mangaSnapshots.data,
+      })
+      .from(mangaSnapshots)
+      .where(
+        sql`(${mangaSnapshots.pluginId}, ${mangaSnapshots.mangaId}) in (values ${sql.join(pairs, sql`, `)})`,
+      )
+      .all();
+
+    const keyFor = ({ pluginId, mangaId }: MangaKey) =>
+      JSON.stringify([pluginId, mangaId]);
+    const snapshots = new Map(
+      rows.map(({ pluginId, mangaId, manga }) => [
+        keyFor({ pluginId, mangaId }),
+        { pluginId, manga },
+      ]),
+    );
+
+    return keys.flatMap((key) => snapshots.get(keyFor(key)) ?? []);
+  }
+
+  return {
+    sync,
+    updateMangaSnapshots,
+    fetchMangaSnapshots,
+    close: () => sqlite.close(),
+  };
 }

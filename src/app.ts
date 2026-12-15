@@ -3,7 +3,12 @@ import { Elysia, t } from "elysia";
 import { TypeCompiler } from "elysia/type-system";
 
 import type { Config } from "./config";
-import { syncRequestSchema, SyncError } from "./protocol";
+import {
+  fetchMangaSnapshotsSchema,
+  syncRequestSchema,
+  SyncError,
+  updateMangaSnapshotsSchema,
+} from "./protocol";
 import { createStore } from "./store";
 
 export function createApp(config: Config) {
@@ -30,8 +35,17 @@ export function createApp(config: Config) {
       : null;
   };
 
+  const verifyAccess = (authorization: string | undefined) =>
+    verifyToken(/^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1], "access");
+
   const requestValidator = TypeCompiler.Compile(
     syncRequestSchema(config.sync.pageSize, config.sync.maxMutations),
+  );
+  const snapshotUpdateValidator = TypeCompiler.Compile(
+    updateMangaSnapshotsSchema(config.sync.maxMutations),
+  );
+  const snapshotFetchValidator = TypeCompiler.Compile(
+    fetchMangaSnapshotsSchema(config.sync.maxMutations),
   );
 
   return new Elysia()
@@ -102,14 +116,32 @@ export function createApp(config: Config) {
       },
     )
     .post("/sync", async ({ body, headers, status }) => {
-      const token = /^Bearer\s+(\S+)$/i.exec(headers.authorization ?? "")?.[1];
-      const username = await verifyToken(token, "access");
+      const username = await verifyAccess(headers.authorization);
       if (!username) return status(401, { error: "Unauthorized" });
 
       if (!requestValidator.Check(body))
         return status(400, { error: "Invalid sync request" });
 
       return store.sync(username, body, config.sync.pageSize);
+    })
+    .put("/snapshot", async ({ body, headers, status }) => {
+      if (!(await verifyAccess(headers.authorization)))
+        return status(401, { error: "Unauthorized" });
+
+      if (!snapshotUpdateValidator.Check(body))
+        return status(400, { error: "Invalid snapshot update" });
+
+      store.updateMangaSnapshots(body);
+      return status(204);
+    })
+    .post("/snapshot", async ({ body, headers, status }) => {
+      if (!(await verifyAccess(headers.authorization)))
+        return status(401, { error: "Unauthorized" });
+
+      if (!snapshotFetchValidator.Check(body))
+        return status(400, { error: "Invalid snapshot fetch" });
+
+      return store.fetchMangaSnapshots(body);
     })
     .onStop(() => store.close());
 }

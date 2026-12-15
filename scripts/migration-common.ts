@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 
-import type { Mutation } from "../src/protocol";
+import { mutationValidator, type Mutation } from "../src/protocol";
 
 export type ServerCredentials = {
   url: string;
@@ -66,9 +66,8 @@ export class Client {
   private readonly base: string;
 
   constructor(
-    private credentials: ServerCredentials,
+    private readonly credentials: ServerCredentials,
     private readonly label: string,
-    private readonly legacy = false,
   ) {
     this.base = normalizeServerUrl(credentials.url);
   }
@@ -121,8 +120,7 @@ export class Client {
       `${this.label} login response`,
     );
     this.refreshToken = token(response.refreshToken, this.label);
-    if (this.legacy) this.accessToken = token(response.accessToken, this.label);
-    else await this.refresh();
+    await this.refresh();
   }
 
   private async refresh() {
@@ -173,7 +171,7 @@ export async function uploadMutations(
           limit: 1,
           mutations: batch,
         }),
-        "new server sync response",
+        "destination server sync response",
       );
     } catch (error) {
       if (
@@ -183,7 +181,7 @@ export async function uploadMutations(
       ) {
         batchSize = Math.max(1, Math.floor(batch.length / 2));
         log(
-          `Reducing upload batch size to ${batchSize} to fit the new server's limits.`,
+          `Reducing upload batch size to ${batchSize} to fit the destination server's limits.`,
         );
         continue;
       }
@@ -194,19 +192,19 @@ export async function uploadMutations(
       response.results.length !== batch.length
     )
       throw new Error(
-        "New server: sync response has an unexpected number of results",
+        "Destination server: sync response has an unexpected number of results",
       );
     for (const [index, value] of response.results.entries()) {
-      const result = object(value, "new server mutation result");
+      const result = object(value, "destination server mutation result");
       if (result.operationId !== batch[index]!.operationId)
         throw new Error(
-          "New server: mutation result operation ID does not match",
+          "Destination server: mutation result operation ID does not match",
         );
       if (result.status === "applied") summary.applied++;
       else if (result.status === "ignored") summary.ignored++;
       else
         throw new Error(
-          `New server rejected a mutation at export index ${offset + index}`,
+          `Destination server rejected a mutation at export index ${offset + index}`,
         );
     }
     offset += batch.length;
@@ -216,9 +214,9 @@ export async function uploadMutations(
   }
 }
 
-export async function promptServers(
-  oldAccountLabel = "username",
-): Promise<[ServerCredentials, ServerCredentials]> {
+async function promptServers(): Promise<
+  [ServerCredentials, ServerCredentials]
+> {
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error(
       "Run this command in an interactive terminal to enter credentials securely",
@@ -259,10 +257,7 @@ export async function promptServers(
       console.log("A value is required.");
     }
   };
-  const server = async (
-    label: string,
-    accountLabel: string,
-  ): Promise<ServerCredentials> => {
+  const server = async (label: string): Promise<ServerCredentials> => {
     let url: string;
     for (;;) {
       try {
@@ -275,18 +270,151 @@ export async function promptServers(
     }
     return {
       url,
-      username: await ask(`${label} ${accountLabel}: `),
+      username: await ask(`${label} username: `),
       password: await ask(`${label} password: `, true),
     };
   };
 
   try {
-    return [
-      await server("Old", oldAccountLabel),
-      await server("New", "username"),
-    ];
+    return [await server("Source"), await server("Destination")];
   } finally {
     prompts.close();
     output.end();
+  }
+}
+
+export type MigrationSummary = {
+  downloaded: number;
+  applied: number;
+  ignored: number;
+};
+
+type ChangeMapper = (
+  state: Record<string, unknown>,
+  description: string,
+) => Record<string, unknown>;
+
+type Migrate = (
+  sourceServer: ServerCredentials,
+  destinationServer: ServerCredentials,
+  options?: MigrationOptions,
+) => Promise<MigrationSummary>;
+
+export async function migrateAccount(
+  sourceServer: ServerCredentials,
+  destinationServer: ServerCredentials,
+  options: MigrationOptions,
+  mapChange: ChangeMapper = (state) => state,
+): Promise<MigrationSummary> {
+  if (
+    normalizeServerUrl(sourceServer.url) ===
+      normalizeServerUrl(destinationServer.url) &&
+    sourceServer.username === destinationServer.username
+  )
+    throw new Error("The source and destination accounts must be different");
+
+  const log = options.log ?? (() => {});
+  const source = new Client(sourceServer, "Source server");
+  const destination = new Client(destinationServer, "Destination server");
+  log("Authenticating with both servers...");
+  await source.login();
+  await destination.login();
+  await destination.request("POST", "sync", {
+    cursor: null,
+    limit: 1,
+    mutations: [],
+  });
+
+  const mutations: Mutation[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | null = null;
+  let lastRevision = 0;
+  for (;;) {
+    // Let the source use its configured page size.
+    const page = object(
+      await source.request("POST", "sync", { cursor, mutations: [] }),
+      "source sync response",
+    );
+    if (
+      !Array.isArray(page.results) ||
+      page.results.length !== 0 ||
+      !Array.isArray(page.changes) ||
+      typeof page.hasMore !== "boolean" ||
+      typeof page.nextCursor !== "string" ||
+      !page.nextCursor ||
+      page.nextCursor.length > 2048
+    )
+      throw new Error("Source server returned an invalid sync response");
+    if (
+      page.hasMore &&
+      (!page.changes.length || seenCursors.has(page.nextCursor))
+    )
+      throw new Error("Source server sync pagination did not advance");
+
+    for (const value of page.changes) {
+      const description = `Source change at index ${mutations.length}`;
+      const { revision, ...state } = object(value, description);
+      const revisionNumber = Number(revision);
+      if (
+        typeof revision !== "string" ||
+        !/^[1-9]\d*$/.test(revision) ||
+        !Number.isSafeInteger(revisionNumber) ||
+        revisionNumber <= lastRevision
+      )
+        throw new Error(
+          `${description}: revision must increase between changes`,
+        );
+
+      const mutation = {
+        ...mapChange(state, description),
+        operationId: crypto.randomUUID(),
+      };
+      if (!mutationValidator.Check(mutation)) {
+        const path = mutationValidator.Errors(mutation).First()?.path;
+        throw new Error(
+          `${description}: invalid change${path ? ` (${path})` : ""}`,
+        );
+      }
+      lastRevision = revisionNumber;
+      mutations.push(mutation);
+    }
+
+    log(`Downloaded ${mutations.length} changes.`);
+    if (!page.hasMore) break;
+    cursor = page.nextCursor;
+    seenCursors.add(cursor);
+  }
+
+  const summary = { downloaded: mutations.length, applied: 0, ignored: 0 };
+  if (mutations.length)
+    await uploadMutations(destination, mutations, summary, log);
+  return summary;
+}
+
+export async function runMigration(
+  filename: string,
+  sourceVersion: "v2" | "v3",
+  migrate: Migrate,
+) {
+  const usage = `Usage: bun run scripts/${filename}`;
+  const args = Bun.argv.slice(2);
+  try {
+    if (args.length === 1 && ["-h", "--help"].includes(args[0]!)) {
+      console.log(
+        `${usage}\nCopies one Mankai Sync account from ${sourceVersion} to v3. Prompts for server URLs, usernames, and passwords.`,
+      );
+      return;
+    }
+    if (args.length) throw new Error(`Unknown arguments. ${usage}`);
+    const [source, destination] = await promptServers();
+    const summary = await migrate(source, destination, { log: console.log });
+    console.log(
+      `Migration complete. ${summary.applied} applied and ${summary.ignored} already current or superseded by destination changes.`,
+    );
+  } catch (error) {
+    console.error(
+      `Migration failed: ${error instanceof Error ? error.message : "Unknown error"}`,
+    );
+    process.exitCode = 1;
   }
 }
