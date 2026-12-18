@@ -626,25 +626,36 @@ export function createStore(filename: string, secret: string) {
     );
   }
 
-  function updateMangaSnapshots(snapshots: MangaSnapshotEntry[]) {
+  function updateMangaSnapshots(
+    account: string,
+    snapshots: MangaSnapshotEntry[],
+  ) {
     if (!snapshots.length) return;
 
     db.insert(mangaSnapshots)
       .values(
         snapshots.map(({ pluginId, manga }) => ({
+          account,
           pluginId,
           mangaId: manga.id,
           data: manga,
         })),
       )
       .onConflictDoUpdate({
-        target: [mangaSnapshots.pluginId, mangaSnapshots.mangaId],
+        target: [
+          mangaSnapshots.account,
+          mangaSnapshots.pluginId,
+          mangaSnapshots.mangaId,
+        ],
         set: { data: sql`excluded.data` },
       })
       .run();
   }
 
-  function fetchMangaSnapshots(keys: MangaKey[]): MangaSnapshotEntry[] {
+  function fetchMangaSnapshots(
+    account: string,
+    keys: MangaKey[],
+  ): MangaSnapshotEntry[] {
     if (!keys.length) return [];
 
     const pairs = keys.map(
@@ -658,7 +669,10 @@ export function createStore(filename: string, secret: string) {
       })
       .from(mangaSnapshots)
       .where(
-        sql`(${mangaSnapshots.pluginId}, ${mangaSnapshots.mangaId}) in (values ${sql.join(pairs, sql`, `)})`,
+        and(
+          eq(mangaSnapshots.account, account),
+          sql`(${mangaSnapshots.pluginId}, ${mangaSnapshots.mangaId}) in (values ${sql.join(pairs, sql`, `)})`,
+        ),
       )
       .all();
 

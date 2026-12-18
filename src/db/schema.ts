@@ -83,11 +83,14 @@ export const collections = sqliteTable(
 export const mangaSnapshots = sqliteTable(
   "manga_snapshots",
   {
+    account: text().notNull(),
     pluginId: text("plugin_id").notNull(),
     mangaId: text("manga_id").notNull(),
     data: text({ mode: "json" }).$type<MangaSnapshot>().notNull(),
   },
-  (table) => [primaryKey({ columns: [table.pluginId, table.mangaId] })],
+  (table) => [
+    primaryKey({ columns: [table.account, table.pluginId, table.mangaId] }),
+  ],
 );
 
 export const progress = sqliteTable(

@@ -3,12 +3,16 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { drizzle } from "drizzle-orm/bun-sqlite";
+import { migrate } from "drizzle-orm/bun-sqlite/migrator";
+import { readMigrationFiles } from "drizzle-orm/migrator";
 import { createApp } from "../src/app";
 import { loadConfig, type Config } from "../src/config";
 import { SyncError, type Mutation } from "../src/protocol";
 import { createStore } from "../src/store";
 
 const secret = "test-secret-with-at-least-thirty-two-characters";
+const migrationsFolder = join(import.meta.dir, "../drizzle");
 const datetime = (seconds: number) => Date.UTC(2026, 9, 5, 4, 0, seconds);
 const progress = (
   operationId: string,
@@ -1082,6 +1086,46 @@ describe("sync protocol", () => {
   });
 });
 
+test("upgrading removes existing manga snapshots and preserves account sync state", () => {
+  const directory = mkdtempSync(join(tmpdir(), "mankai-sync-snapshots-"));
+  const filename = join(directory, "sync.sqlite");
+  const connection = new Database(filename);
+  let store: ReturnType<typeof createStore> | undefined;
+  try {
+    const { name, folderMillis, sql } = readMigrationFiles({
+      migrationsFolder,
+    })[0]!;
+    migrate(drizzle({ client: connection }), [
+      {
+        name,
+        timestamp: folderMillis,
+        sql: sql.join("--> statement-breakpoint"),
+      },
+    ]);
+    connection.run("INSERT INTO accounts (account, revision) VALUES (?, ?)", [
+      "reader",
+      1,
+    ]);
+    connection.run("INSERT INTO manga_snapshots VALUES (?, ?, ?)", [
+      "catalog",
+      "manga-1",
+      JSON.stringify({ id: "manga-1", title: "Existing snapshot" }),
+    ]);
+
+    store = createStore(filename, secret);
+    expect(
+      connection.query("SELECT COUNT(*) AS count FROM manga_snapshots").get(),
+    ).toEqual({ count: 0 });
+    expect(
+      connection.query("SELECT account, revision FROM accounts").all(),
+    ).toEqual([{ account: "reader", revision: 1 }]);
+  } finally {
+    store?.close();
+    connection.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 describe("HTTP authentication and request validation", () => {
   let app: ReturnType<typeof createApp>;
   let config: Config;
@@ -1091,6 +1135,7 @@ describe("HTTP authentication and request validation", () => {
     config.jwt.secret = secret;
     config.jwt.expiresInSeconds = 60;
     config.jwt.refreshExpiresInSeconds = 120;
+    config.users.push({ username: "other-reader", password: "other-password" });
     app = createApp(config).listen({ hostname: "127.0.0.1", port: 0 });
   });
   afterEach(async () => {
@@ -1112,11 +1157,8 @@ describe("HTTP authentication and request validation", () => {
     });
   const post = (endpoint: string, body: unknown, token?: string) =>
     request("POST", endpoint, body, token);
-  const login = async () => {
-    const response = await post("/auth/login", {
-      username: "reader",
-      password: "change-me",
-    });
+  const login = async (username = "reader", password = "change-me") => {
+    const response = await post("/auth/login", { username, password });
     expect(response.status).toBe(200);
     const body = (await response.json()) as { refreshToken: string };
     expect(body).toEqual({ refreshToken: expect.any(String) });
@@ -1247,6 +1289,37 @@ describe("HTTP authentication and request validation", () => {
         await post("/sync", { cursor: null, mutations: [] }, token)
       ).json(),
     ).toMatchObject({ changes: [] });
+  });
+
+  test("snapshot reads and writes are isolated between accounts", async () => {
+    const token = await authenticate();
+    const otherToken = await refresh(
+      await login("other-reader", "other-password"),
+    );
+    const key = { pluginId: "catalog", mangaId: "manga-1" };
+    const snapshot = (title: string) => ({
+      pluginId: key.pluginId,
+      manga: { id: key.mangaId, title },
+    });
+    const first = snapshot("Reader's title");
+    const second = snapshot("Other reader's title");
+
+    expect((await request("PUT", "/snapshot", [first], token)).status).toBe(
+      204,
+    );
+    const missing = await post("/snapshot", [key], otherToken);
+    expect(missing.status).toBe(200);
+    expect(await missing.json()).toEqual([]);
+
+    expect(
+      (await request("PUT", "/snapshot", [second], otherToken)).status,
+    ).toBe(204);
+    const own = await post("/snapshot", [key], token);
+    expect(own.status).toBe(200);
+    expect(await own.json()).toEqual([first]);
+    const other = await post("/snapshot", [key], otherToken);
+    expect(other.status).toBe(200);
+    expect(await other.json()).toEqual([second]);
   });
 
   test("login issues a refresh JWT and refresh issues an access JWT with configured lifetimes", async () => {
@@ -1531,7 +1604,8 @@ describe("user configuration and startup", () => {
           connection.close();
         }
       };
-      expect(migrationCount()).toEqual({ count: 1 });
+      const expectedCount = readMigrationFiles({ migrationsFolder }).length;
+      expect(migrationCount()).toEqual({ count: expectedCount });
       for (const username of ["reader", "hashed-reader"]) {
         const login = await authenticate(username, "change-me");
         expect(login.status).toBe(200);
@@ -1557,7 +1631,7 @@ describe("user configuration and startup", () => {
       }
       await app.stop();
       app = createApp(loaded).listen({ hostname: "127.0.0.1", port: 0 });
-      expect(migrationCount()).toEqual({ count: 1 });
+      expect(migrationCount()).toEqual({ count: expectedCount });
       expect((await authenticate("reader", "change-me")).status).toBe(200);
     } finally {
       if (app) await app.stop();

@@ -125,23 +125,23 @@ export function createApp(config: Config) {
       return store.sync(username, body, config.sync.pageSize);
     })
     .put("/snapshot", async ({ body, headers, status }) => {
-      if (!(await verifyAccess(headers.authorization)))
-        return status(401, { error: "Unauthorized" });
+      const username = await verifyAccess(headers.authorization);
+      if (!username) return status(401, { error: "Unauthorized" });
 
       if (!snapshotUpdateValidator.Check(body))
         return status(400, { error: "Invalid snapshot update" });
 
-      store.updateMangaSnapshots(body);
+      store.updateMangaSnapshots(username, body);
       return status(204);
     })
     .post("/snapshot", async ({ body, headers, status }) => {
-      if (!(await verifyAccess(headers.authorization)))
-        return status(401, { error: "Unauthorized" });
+      const username = await verifyAccess(headers.authorization);
+      if (!username) return status(401, { error: "Unauthorized" });
 
       if (!snapshotFetchValidator.Check(body))
         return status(400, { error: "Invalid snapshot fetch" });
 
-      return store.fetchMangaSnapshots(body);
+      return store.fetchMangaSnapshots(username, body);
     })
     .onStop(() => store.close());
 }
