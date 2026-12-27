@@ -261,6 +261,99 @@ describe("sync protocol", () => {
     );
   });
 
+  test("collections support optional name, icon, color, and isPrivate fields", () => {
+    const upsert = (
+      operationId: string,
+      seconds: number,
+      payload: unknown,
+      key: unknown = { id: "private-list" },
+    ) => ({
+      operationId,
+      type: "collection",
+      action: "upsert",
+      datetime: datetime(seconds),
+      key,
+      payload,
+    });
+
+    const invalid = [
+      upsert("empty-id", 1, {}, { id: "" }),
+      upsert("missing-id", 1, {}, {}),
+      upsert("bad-name", 1, { name: 123 }),
+      upsert("bad-icon", 1, { icon: false }),
+      upsert("bad-color", 1, { color: 42 }),
+      upsert("oversized-color", 1, { color: "x".repeat(65) }),
+      upsert("bad-is-private", 1, { isPrivate: "true" }),
+      upsert("extra-field", 1, { extra: "nope" }),
+    ];
+    expect(pull(invalid).results.map(({ status }) => status)).toEqual(
+      invalid.map(() => "invalid"),
+    );
+    expect(pull().changes).toEqual([]);
+
+    const minimal = pull([upsert("minimal", 1, {})]);
+    expect(minimal.results[0]?.status).toBe("applied");
+    expect(minimal.changes).toEqual([
+      {
+        type: "collection",
+        action: "upsert",
+        revision: "1",
+        datetime: datetime(1),
+        key: { id: "private-list" },
+        payload: { name: null, icon: null, color: null, isPrivate: null },
+      },
+    ]);
+
+    const fullPayload = {
+      name: "Secret",
+      icon: "lock",
+      color: "#ff00aa",
+      isPrivate: true,
+    };
+    const full = pull([upsert("full", 2, fullPayload)], minimal.nextCursor);
+    expect(full.changes).toMatchObject([
+      {
+        type: "collection",
+        action: "upsert",
+        revision: "2",
+        payload: fullPayload,
+      },
+    ]);
+
+    const partial = pull(
+      [upsert("partial", 3, { color: "blue", isPrivate: false })],
+      full.nextCursor,
+    );
+    expect(partial.changes).toMatchObject([
+      {
+        type: "collection",
+        action: "upsert",
+        revision: "3",
+        payload: { name: null, icon: null, color: "blue", isPrivate: false },
+      },
+    ]);
+
+    const cleared = pull(
+      [
+        upsert("cleared", 4, {
+          name: null,
+          icon: null,
+          color: null,
+          isPrivate: null,
+        }),
+      ],
+      partial.nextCursor,
+    );
+    expect(cleared.changes).toMatchObject([
+      {
+        type: "collection",
+        action: "upsert",
+        revision: "4",
+        payload: { name: null, icon: null, color: null, isPrivate: null },
+      },
+    ]);
+  });
+
   test("newer wins, equal deletes win, tombstones survive and newer upserts restore", () => {
     expect(pull([progress("new", 10)]).results[0]?.status).toBe("applied");
     const ignored = pull([progress("old", 5), progress("equal", 10)]);

@@ -54,8 +54,10 @@ const savedMangaPayload = t.Object(
 
 const collectionPayload = t.Object(
   {
-    name: t.String({ maxLength: 1024 }),
-    icon: t.String({ maxLength: 16384 }),
+    name: t.Optional(t.Union([t.String({ maxLength: 1024 }), t.Null()])),
+    icon: t.Optional(t.Union([t.String({ maxLength: 16384 }), t.Null()])),
+    color: t.Optional(t.Union([t.String({ maxLength: 64 }), t.Null()])),
+    isPrivate: t.Optional(t.Union([t.Boolean(), t.Null()])),
   },
   { additionalProperties: false },
 );

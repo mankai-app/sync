@@ -90,7 +90,12 @@ function collectionChange(row: typeof collections.$inferSelect): Change {
     : {
         ...base,
         action: "upsert",
-        payload: { name: row.name!, icon: row.icon! },
+        payload: {
+          name: row.name,
+          icon: row.icon,
+          color: row.color,
+          isPrivate: row.isPrivate,
+        },
       };
 }
 
@@ -266,6 +271,17 @@ export function createStore(filename: string, secret: string) {
                 payload: {
                   ...input.payload,
                   collectionId: input.payload.collectionId ?? null,
+                },
+              };
+
+            if (input.type === "collection" && input.action === "upsert")
+              return {
+                ...input,
+                payload: {
+                  name: input.payload.name ?? null,
+                  icon: input.payload.icon ?? null,
+                  color: input.payload.color ?? null,
+                  isPrivate: input.payload.isPrivate ?? null,
                 },
               };
 
@@ -492,7 +508,7 @@ export function createStore(filename: string, secret: string) {
                 id: mutation.key.id,
                 ...(mutation.action === "upsert"
                   ? mutation.payload
-                  : { name: null, icon: null }),
+                  : { name: null, icon: null, color: null, isPrivate: null }),
               };
 
               tx.insert(collections)

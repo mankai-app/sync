@@ -73,6 +73,8 @@ export const collections = sqliteTable(
     id: text().notNull(),
     name: text(),
     icon: text(),
+    color: text(),
+    isPrivate: integer("is_private", { mode: "boolean" }),
   },
   (table) => [
     primaryKey({ columns: [table.account, table.id] }),
