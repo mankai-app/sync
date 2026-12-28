@@ -52,6 +52,52 @@ const browsablePlugin = (
   type: "browsableplugin",
   payload: { data: '{"slug":"catalog"}', type: "custom" },
 });
+const readingTimeUpsert = (
+  operationId: string,
+  seconds: number,
+  duration: number,
+  hour = 497000,
+  mangaId = "manga-1",
+): Extract<Mutation, { type: "readingTime"; action: "upsert" }> => ({
+  operationId,
+  type: "readingTime",
+  action: "upsert",
+  datetime: datetime(seconds),
+  key: { pluginId: "source-1", mangaId, hour },
+  payload: { duration },
+});
+const readingTimeAdd = (
+  operationId: string,
+  seconds: number,
+  duration: number,
+  hour = 497000,
+  mangaId = "manga-1",
+): Extract<Mutation, { type: "readingTime"; action: "add" }> => ({
+  operationId,
+  type: "readingTime",
+  action: "add",
+  datetime: datetime(seconds),
+  key: { pluginId: "source-1", mangaId, hour },
+  payload: { duration },
+});
+const readingTimeDelete = (
+  operationId: string,
+  seconds: number,
+  hour = 497000,
+  mangaId = "manga-1",
+): Extract<Mutation, { type: "readingTime"; action: "delete" }> => ({
+  operationId,
+  type: "readingTime",
+  action: "delete",
+  datetime: datetime(seconds),
+  key: { pluginId: "source-1", mangaId, hour },
+});
+const readingTimeClear = (operationId: string, seconds: number): Mutation => ({
+  operationId,
+  type: "readingTime",
+  action: "clear",
+  datetime: datetime(seconds),
+});
 
 describe("sync protocol", () => {
   let store: ReturnType<typeof createStore>;
@@ -354,6 +400,379 @@ describe("sync protocol", () => {
     ]);
   });
 
+  test("readingTime supports upsert, delete, restore, key isolation, and account isolation", () => {
+    const first = pull([
+      readingTimeUpsert("hour-1", 10, 120, 497000),
+      readingTimeUpsert("hour-2", 10, 45, 497001),
+    ]);
+    expect(first.results.map((result) => result.status)).toEqual([
+      "applied",
+      "applied",
+    ]);
+    expect(first.changes).toEqual([
+      {
+        type: "readingTime",
+        action: "upsert",
+        revision: "1",
+        datetime: datetime(10),
+        key: { pluginId: "source-1", mangaId: "manga-1", hour: 497000 },
+        payload: { duration: 120 },
+      },
+      {
+        type: "readingTime",
+        action: "upsert",
+        revision: "2",
+        datetime: datetime(10),
+        key: { pluginId: "source-1", mangaId: "manga-1", hour: 497001 },
+        payload: { duration: 45 },
+      },
+    ]);
+    expect(pull([], null, 100, "other").changes).toEqual([]);
+
+    const conflict = pull(
+      [
+        readingTimeUpsert("older", 5, 999, 497000),
+        readingTimeUpsert("equal", 10, 999, 497000),
+        readingTimeUpsert("newer", 15, 300, 497000),
+      ],
+      first.nextCursor,
+    );
+    expect(conflict.results.map((result) => result.status)).toEqual([
+      "ignored",
+      "ignored",
+      "applied",
+    ]);
+    expect(conflict.results[0]?.current).toMatchObject({
+      type: "readingTime",
+      action: "upsert",
+      datetime: datetime(10),
+      payload: { duration: 120 },
+      revision: "1",
+    });
+    expect(conflict.changes).toMatchObject([
+      {
+        type: "readingTime",
+        action: "upsert",
+        revision: "3",
+        datetime: datetime(15),
+        key: { pluginId: "source-1", mangaId: "manga-1", hour: 497000 },
+        payload: { duration: 300 },
+      },
+    ]);
+
+    const deleted = pull(
+      [
+        readingTimeDelete("delete-tie", 15, 497000),
+        readingTimeDelete("delete-dup", 15, 497000),
+        readingTimeUpsert("upsert-tie", 15, 500, 497000),
+      ],
+      conflict.nextCursor,
+    );
+    expect(deleted.results.map((result) => result.status)).toEqual([
+      "applied",
+      "ignored",
+      "ignored",
+    ]);
+    expect(deleted.results[2]?.current).toEqual({
+      type: "readingTime",
+      action: "delete",
+      revision: "4",
+      datetime: datetime(15),
+      key: { pluginId: "source-1", mangaId: "manga-1", hour: 497000 },
+    });
+    expect(deleted.changes).toEqual([
+      {
+        type: "readingTime",
+        action: "delete",
+        revision: "4",
+        datetime: datetime(15),
+        key: { pluginId: "source-1", mangaId: "manga-1", hour: 497000 },
+      },
+    ]);
+
+    const restored = pull(
+      [readingTimeUpsert("restore", 16, 60, 497000)],
+      deleted.nextCursor,
+    );
+    expect(restored.results[0]).toEqual({
+      operationId: "restore",
+      status: "applied",
+      revision: "5",
+    });
+    expect(restored.changes).toMatchObject([
+      {
+        type: "readingTime",
+        action: "upsert",
+        revision: "5",
+        datetime: datetime(16),
+        payload: { duration: 60 },
+      },
+    ]);
+  });
+
+  test("readingTime delta add combines across devices, preserves max datetime, and respects tombstones", () => {
+    const initial = pull([
+      readingTimeAdd("device-a", 20, 100),
+      readingTimeAdd("device-b-older", 10, 50),
+      readingTimeAdd("device-c-equal", 20, 25),
+      readingTimeAdd("device-d-newer", 30, 15),
+    ]);
+    expect(initial.results.map((result) => result.status)).toEqual([
+      "applied",
+      "applied",
+      "applied",
+      "applied",
+    ]);
+    expect(initial.changes).toEqual([
+      {
+        type: "readingTime",
+        action: "upsert",
+        revision: "4",
+        datetime: datetime(30),
+        key: { pluginId: "source-1", mangaId: "manga-1", hour: 497000 },
+        payload: { duration: 190 },
+      },
+    ]);
+
+    // An older delta in a subsequent sync still adds and keeps the newer datetime.
+    const lateDelta = pull(
+      [readingTimeAdd("offline-device", 5, 10)],
+      initial.nextCursor,
+    );
+    expect(lateDelta.results[0]).toEqual({
+      operationId: "offline-device",
+      status: "applied",
+      revision: "5",
+    });
+    expect(lateDelta.changes).toEqual([
+      {
+        type: "readingTime",
+        action: "upsert",
+        revision: "5",
+        datetime: datetime(30),
+        key: { pluginId: "source-1", mangaId: "manga-1", hour: 497000 },
+        payload: { duration: 200 },
+      },
+    ]);
+
+    // Upsert with older/equal datetime is ignored; newer upsert overwrites; add after upsert adds to it.
+    const mixed = pull(
+      [
+        readingTimeUpsert("stale-upsert", 25, 1),
+        readingTimeUpsert("newer-upsert", 40, 500),
+        readingTimeAdd("delta-after-upsert", 35, 25),
+      ],
+      lateDelta.nextCursor,
+    );
+    expect(mixed.results.map((result) => result.status)).toEqual([
+      "ignored",
+      "applied",
+      "applied",
+    ]);
+    expect(mixed.results[0]?.current).toMatchObject({
+      action: "upsert",
+      datetime: datetime(30),
+      payload: { duration: 200 },
+      revision: "5",
+    });
+    expect(mixed.changes).toMatchObject([
+      {
+        type: "readingTime",
+        action: "upsert",
+        revision: "7",
+        datetime: datetime(40),
+        payload: { duration: 525 },
+      },
+    ]);
+
+    // Delete at equal datetime wins; older/equal deltas against tombstone are ignored; newer delta restores from 0.
+    const tombstone = pull(
+      [
+        readingTimeDelete("del", 40),
+        readingTimeAdd("stale-delta", 39, 10),
+        readingTimeAdd("equal-delta", 40, 10),
+        readingTimeAdd("restore-delta", 41, 33),
+      ],
+      mixed.nextCursor,
+    );
+    expect(tombstone.results.map((result) => result.status)).toEqual([
+      "applied",
+      "ignored",
+      "ignored",
+      "applied",
+    ]);
+    expect(tombstone.results[1]?.current).toEqual({
+      type: "readingTime",
+      action: "delete",
+      revision: "8",
+      datetime: datetime(40),
+      key: { pluginId: "source-1", mangaId: "manga-1", hour: 497000 },
+    });
+    expect(tombstone.changes).toEqual([
+      {
+        type: "readingTime",
+        action: "upsert",
+        revision: "9",
+        datetime: datetime(41),
+        key: { pluginId: "source-1", mangaId: "manga-1", hour: 497000 },
+        payload: { duration: 33 },
+      },
+    ]);
+
+    // Safe integer saturation when adding near MAX_SAFE_INTEGER.
+    const saturated = pull(
+      [
+        readingTimeUpsert("near-max", 50, Number.MAX_SAFE_INTEGER - 5),
+        readingTimeAdd("overflow-add", 51, 100),
+      ],
+      tombstone.nextCursor,
+    );
+    expect(saturated.changes[0]).toMatchObject({
+      action: "upsert",
+      payload: { duration: Number.MAX_SAFE_INTEGER },
+    });
+  });
+
+  test("readingTime validates key, payload, and action shapes", () => {
+    const base = readingTimeUpsert("valid", 1, 60);
+    const invalid = [
+      { ...base, key: { ...base.key, hour: -1 } },
+      { ...base, key: { ...base.key, hour: 1.5 } },
+      { ...base, key: { ...base.key, hour: "497000" } },
+      { ...base, key: { ...base.key, hour: Number.MAX_SAFE_INTEGER + 1 } },
+      { ...base, key: { pluginId: "source-1", mangaId: "manga-1" } },
+      { ...base, key: { ...base.key, extra: true } },
+      { ...base, payload: { duration: -1 } },
+      { ...base, payload: { duration: 12.5 } },
+      { ...base, payload: { duration: "60" } },
+      { ...base, payload: { duration: Number.MAX_SAFE_INTEGER + 1 } },
+      { ...base, payload: {} },
+      { ...base, payload: { duration: 60, extra: 1 } },
+      { ...readingTimeAdd("bad-add", 1, -5) },
+      { ...readingTimeDelete("bad-del", 1), payload: { duration: 10 } },
+      { ...base, action: "clear" },
+    ];
+    expect(pull(invalid).results.map((result) => result.status)).toEqual(
+      invalid.map(() => "invalid"),
+    );
+    expect(pull().changes).toEqual([]);
+
+    const zero = pull([
+      readingTimeUpsert("zero-upsert", 1, 0, 0),
+      readingTimeAdd("zero-add", 2, 0, 0),
+    ]);
+    expect(zero.results.map((result) => result.status)).toEqual([
+      "applied",
+      "applied",
+    ]);
+    expect(zero.changes[0]).toMatchObject({
+      key: { hour: 0 },
+      payload: { duration: 0 },
+    });
+  });
+
+  test("readingTime clear removes old entries, rejects late upserts/adds, preserves newer rows, and stays independent from progress clear", () => {
+    pull([
+      progress("progress", 5),
+      readingTimeUpsert("old", 5, 120, 497000),
+      readingTimeUpsert("future", 20, 60, 497001, "manga-2"),
+    ]);
+
+    const applied = pull([readingTimeClear("clear", 10)]);
+    expect(applied.results[0]).toEqual({
+      operationId: "clear",
+      status: "applied",
+      revision: "4",
+    });
+    expect(
+      applied.changes.map((change) => [
+        change.type,
+        change.action,
+        change.revision,
+      ]),
+    ).toEqual([
+      ["progress", "upsert", "1"],
+      ["readingTime", "upsert", "3"],
+      ["readingTime", "clear", "4"],
+    ]);
+
+    const rejected = pull([
+      readingTimeUpsert("late-upsert", 5, 30, 497002, "manga-3"),
+      readingTimeUpsert("equal-upsert", 10, 30, 497000),
+      readingTimeAdd("late-add", 5, 15, 497002, "manga-3"),
+      readingTimeAdd("equal-add", 10, 15, 497000),
+      readingTimeClear("stale-clear", 9),
+      readingTimeClear("dup-clear", 10),
+    ]);
+    expect(rejected.results.map((result) => result.status)).toEqual([
+      "ignored",
+      "ignored",
+      "ignored",
+      "ignored",
+      "ignored",
+      "ignored",
+    ]);
+    expect(rejected.results[2]?.current).toEqual({
+      type: "readingTime",
+      action: "delete",
+      key: { pluginId: "source-1", mangaId: "manga-3", hour: 497002 },
+      datetime: datetime(10),
+      revision: "4",
+    });
+
+    // Pre-clear adds against a preserved future row are ignored; post-clear adds accumulate.
+    // Adding after clear on a cleared key restores from 0.
+    const restored = pull([
+      readingTimeAdd("pre-clear-add-future", 8, 40, 497001, "manga-2"),
+      readingTimeAdd("at-clear-add-future", 10, 40, 497001, "manga-2"),
+      readingTimeAdd("post-clear-add-future", 15, 40, 497001, "manga-2"),
+      readingTimeAdd("restore-add", 11, 25, 497000),
+    ]);
+    expect(restored.results.map((result) => result.status)).toEqual([
+      "ignored",
+      "ignored",
+      "applied",
+      "applied",
+    ]);
+    expect(restored.results[0]?.current).toEqual({
+      type: "readingTime",
+      action: "upsert",
+      revision: "3",
+      datetime: datetime(20),
+      key: { pluginId: "source-1", mangaId: "manga-2", hour: 497001 },
+      payload: { duration: 60 },
+    });
+    expect(restored.changes).toContainEqual({
+      type: "readingTime",
+      action: "upsert",
+      revision: "5",
+      datetime: datetime(20),
+      key: { pluginId: "source-1", mangaId: "manga-2", hour: 497001 },
+      payload: { duration: 100 },
+    });
+    expect(restored.changes).toContainEqual({
+      type: "readingTime",
+      action: "upsert",
+      revision: "6",
+      datetime: datetime(11),
+      key: { pluginId: "source-1", mangaId: "manga-1", hour: 497000 },
+      payload: { duration: 25 },
+    });
+
+    // Clearing progress does not affect readingTime, and newer readingTime clear removes everything older.
+    pull([clear("clear-progress", 30), readingTimeClear("new-clear", 30)]);
+    expect(
+      pull().changes.map((change) => [
+        change.type,
+        change.action,
+        change.revision,
+      ]),
+    ).toEqual([
+      ["progress", "clear", "7"],
+      ["readingTime", "clear", "8"],
+    ]);
+  });
+
   test("newer wins, equal deletes win, tombstones survive and newer upserts restore", () => {
     expect(pull([progress("new", 10)]).results[0]?.status).toBe("applied");
     const ignored = pull([progress("old", 5), progress("equal", 10)]);
@@ -620,12 +1039,12 @@ describe("sync protocol", () => {
     const mutations = Array.from({ length: 1000 }, (_, index): Mutation => {
       const key = { pluginId: `source-${index}`, mangaId: `manga-${index}` };
 
-      if (index % 3 === 0)
+      if (index % 4 === 0)
         return {
           ...plugin(`plugin-${index}`, index),
           key: { pluginId: key.pluginId },
         };
-      if (index % 3 === 1)
+      if (index % 4 === 1)
         return {
           operationId: `library-${index}`,
           type: "savedManga",
@@ -636,6 +1055,11 @@ describe("sync protocol", () => {
             updates: true,
             latestChapter: { id: `chapter-${index}`, locked: false },
           },
+        };
+      if (index % 4 === 2)
+        return {
+          ...readingTimeUpsert(`reading-${index}`, index, index, index),
+          key: { ...key, hour: index },
         };
 
       return { ...progress(`progress-${index}`, index), key };

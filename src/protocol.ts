@@ -10,6 +10,15 @@ const mangaKey = t.Object(
   { additionalProperties: false },
 );
 
+const readingTimeKey = t.Object(
+  {
+    pluginId: id,
+    mangaId: id,
+    hour: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  },
+  { additionalProperties: false },
+);
+
 const collectionKey = t.Object({ id }, { additionalProperties: false });
 
 const common = {
@@ -71,6 +80,13 @@ const progressPayload = t.Object(
   { additionalProperties: false },
 );
 
+const readingTimePayload = t.Object(
+  {
+    duration: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  },
+  { additionalProperties: false },
+);
+
 const mutationSchema = t.Union([
   t.Object(
     {
@@ -125,6 +141,26 @@ const mutationSchema = t.Union([
   t.Object(
     {
       ...common,
+      type: t.Literal("readingTime"),
+      action: t.Literal("upsert"),
+      key: readingTimeKey,
+      payload: readingTimePayload,
+    },
+    { additionalProperties: false },
+  ),
+  t.Object(
+    {
+      ...common,
+      type: t.Literal("readingTime"),
+      action: t.Literal("add"),
+      key: readingTimeKey,
+      payload: readingTimePayload,
+    },
+    { additionalProperties: false },
+  ),
+  t.Object(
+    {
+      ...common,
       type: t.Literal("plugin"),
       action: t.Literal("delete"),
       key: pluginKey,
@@ -159,7 +195,20 @@ const mutationSchema = t.Union([
     { additionalProperties: false },
   ),
   t.Object(
-    { ...common, type: t.Literal("progress"), action: t.Literal("clear") },
+    {
+      ...common,
+      type: t.Literal("readingTime"),
+      action: t.Literal("delete"),
+      key: readingTimeKey,
+    },
+    { additionalProperties: false },
+  ),
+  t.Object(
+    {
+      ...common,
+      type: t.Union([t.Literal("progress"), t.Literal("readingTime")]),
+      action: t.Literal("clear"),
+    },
     { additionalProperties: false },
   ),
 ]);
@@ -168,7 +217,11 @@ export const mutationValidator = TypeCompiler.Compile(mutationSchema);
 
 export type Mutation = Static<typeof mutationSchema>;
 
-type State<T> = T extends unknown ? Omit<T, "operationId"> : never;
+type State<T> = T extends { action: "add" }
+  ? never
+  : T extends unknown
+    ? Omit<T, "operationId">
+    : never;
 
 export type Change = State<Mutation> & { revision: string };
 
@@ -185,6 +238,10 @@ export type Target =
   | {
       type: "savedManga" | "progress";
       key: { pluginId: string; mangaId: string };
+    }
+  | {
+      type: "readingTime";
+      key: { pluginId: string; mangaId: string; hour: number };
     };
 
 export const syncRequestSchema = (pageSize: number, maxMutations: number) =>

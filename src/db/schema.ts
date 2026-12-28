@@ -13,6 +13,8 @@ export const accounts = sqliteTable("accounts", {
   revision: integer().notNull().default(0),
   progressClearDatetime: integer("progress_clear_datetime"),
   progressClearRevision: integer("progress_clear_revision"),
+  readingTimeClearDatetime: integer("reading_time_clear_datetime"),
+  readingTimeClearRevision: integer("reading_time_clear_revision"),
 });
 
 const itemColumns = () => ({
@@ -107,5 +109,21 @@ export const progress = sqliteTable(
   (table) => [
     primaryKey({ columns: [table.account, table.pluginId, table.mangaId] }),
     index("progress_sync").on(table.account, table.revision),
+  ],
+);
+
+export const readingTime = sqliteTable(
+  "reading_time",
+  {
+    ...itemColumns(),
+    mangaId: text("manga_id").notNull(),
+    hour: integer().notNull(),
+    duration: integer(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.account, table.pluginId, table.mangaId, table.hour],
+    }),
+    index("reading_time_sync").on(table.account, table.revision),
   ],
 );
