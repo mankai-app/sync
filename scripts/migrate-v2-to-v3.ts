@@ -44,6 +44,11 @@ function convertV2Change(state: Record<string, unknown>, description: string) {
       }
       break;
     case "progress":
+      if (state.action === "upsert")
+        mutation.payload = {
+          percentage: 0,
+          ...object(state.payload, `${description} payload`),
+        };
       break;
     default:
       throw new Error(`${description}: unknown v2 change type`);

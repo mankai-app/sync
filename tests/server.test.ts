@@ -18,13 +18,19 @@ const progress = (
   operationId: string,
   seconds: number,
   mangaId = "manga-1",
+  percentage = 0,
 ): Extract<Mutation, { type: "progress"; action: "upsert" }> => ({
   operationId,
   type: "progress",
   action: "upsert",
   datetime: datetime(seconds),
   key: { pluginId: "source-1", mangaId },
-  payload: { chapterId: "chapter-1", chapterTitle: null, page: seconds },
+  payload: {
+    chapterId: "chapter-1",
+    chapterTitle: null,
+    page: seconds,
+    percentage,
+  },
 });
 const clear = (operationId: string, seconds: number): Mutation => ({
   operationId,
@@ -400,7 +406,7 @@ describe("sync protocol", () => {
     ]);
   });
 
-  test("progress supports optional percentage between 0 and 1", () => {
+  test("progress requires percentage between 0 and 1", () => {
     const upsert = (
       operationId: string,
       seconds: number,
@@ -420,6 +426,8 @@ describe("sync protocol", () => {
     });
 
     const invalid = [
+      upsert("omitted", 1, {}),
+      upsert("null", 1, { percentage: null }),
       upsert("negative", 1, { percentage: -0.01 }),
       upsert("above-one", 1, { percentage: 1.01 }),
       upsert("nan", 1, { percentage: Number.NaN }),
@@ -435,9 +443,9 @@ describe("sync protocol", () => {
     );
     expect(pull().changes).toEqual([]);
 
-    const omitted = pull([upsert("omitted", 1, {})]);
-    expect(omitted.results[0]?.status).toBe("applied");
-    expect(omitted.changes).toEqual([
+    const zero = pull([upsert("zero", 1, { percentage: 0 })]);
+    expect(zero.results[0]?.status).toBe("applied");
+    expect(zero.changes).toEqual([
       {
         type: "progress",
         action: "upsert",
@@ -448,70 +456,31 @@ describe("sync protocol", () => {
           chapterId: "chapter-1",
           chapterTitle: null,
           page: 1,
-          percentage: null,
+          percentage: 0,
         },
       },
     ]);
 
-    const zero = pull(
-      [upsert("zero", 2, { percentage: 0 })],
-      omitted.nextCursor,
-    );
-    expect(zero.changes).toMatchObject([
-      {
-        type: "progress",
-        action: "upsert",
-        revision: "2",
-        payload: { page: 2, percentage: 0 },
-      },
-    ]);
-
     const mid = pull(
-      [upsert("mid", 3, { percentage: 0.425 })],
+      [upsert("mid", 2, { percentage: 0.425 })],
       zero.nextCursor,
     );
     expect(mid.changes).toMatchObject([
       {
         type: "progress",
         action: "upsert",
-        revision: "3",
-        payload: { page: 3, percentage: 0.425 },
+        revision: "2",
+        payload: { page: 2, percentage: 0.425 },
       },
     ]);
 
-    const full = pull([upsert("full", 4, { percentage: 1 })], mid.nextCursor);
+    const full = pull([upsert("full", 3, { percentage: 1 })], mid.nextCursor);
     expect(full.changes).toMatchObject([
       {
         type: "progress",
         action: "upsert",
-        revision: "4",
-        payload: { page: 4, percentage: 1 },
-      },
-    ]);
-
-    const cleared = pull(
-      [upsert("cleared", 5, { percentage: null })],
-      full.nextCursor,
-    );
-    expect(cleared.changes).toMatchObject([
-      {
-        type: "progress",
-        action: "upsert",
-        revision: "5",
-        payload: { page: 5, percentage: null },
-      },
-    ]);
-
-    const implicitClear = pull(
-      [upsert("with-pct", 6, { percentage: 0.75 }), upsert("implicit", 7, {})],
-      cleared.nextCursor,
-    );
-    expect(implicitClear.changes).toMatchObject([
-      {
-        type: "progress",
-        action: "upsert",
-        revision: "7",
-        payload: { page: 7, percentage: null },
+        revision: "3",
+        payload: { page: 3, percentage: 1 },
       },
     ]);
   });
@@ -1259,7 +1228,7 @@ describe("sync protocol", () => {
           chapterId: "chapter-1",
           chapterTitle: null,
           page: 50,
-          percentage: null,
+          percentage: 0,
         },
       },
       {
@@ -1278,7 +1247,7 @@ describe("sync protocol", () => {
           chapterId: "chapter-1",
           chapterTitle: null,
           page: 31,
-          percentage: null,
+          percentage: 0,
         },
       },
     ]);
