@@ -137,6 +137,7 @@ function progressChange(row: typeof progress.$inferSelect): Change {
           chapterId: row.chapterId!,
           chapterTitle: row.chapterTitle,
           page: row.page!,
+          percentage: row.percentage,
         },
       };
 }
@@ -328,6 +329,15 @@ export function createStore(filename: string, secret: string) {
                   icon: input.payload.icon ?? null,
                   color: input.payload.color ?? null,
                   isPrivate: input.payload.isPrivate ?? null,
+                },
+              };
+
+            if (input.type === "progress" && input.action === "upsert")
+              return {
+                ...input,
+                payload: {
+                  ...input.payload,
+                  percentage: input.payload.percentage ?? null,
                 },
               };
 
@@ -716,7 +726,12 @@ export function createStore(filename: string, secret: string) {
                 ...mutation.key,
                 ...(mutation.action === "upsert"
                   ? mutation.payload
-                  : { chapterId: null, chapterTitle: null, page: null }),
+                  : {
+                      chapterId: null,
+                      chapterTitle: null,
+                      page: null,
+                      percentage: null,
+                    }),
               };
 
               tx.insert(progress)

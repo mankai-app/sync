@@ -2,6 +2,7 @@ import {
   index,
   integer,
   primaryKey,
+  real,
   sqliteTable,
   text,
 } from "drizzle-orm/sqlite-core";
@@ -105,6 +106,7 @@ export const progress = sqliteTable(
     chapterId: text("chapter_id"),
     chapterTitle: text("chapter_title"),
     page: integer(),
+    percentage: real(),
   },
   (table) => [
     primaryKey({ columns: [table.account, table.pluginId, table.mangaId] }),

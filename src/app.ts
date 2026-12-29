@@ -89,7 +89,10 @@ export function createApp(config: Config) {
       },
       {
         body: t.Object(
-          { username: t.String(), password: t.String() },
+          {
+            username: t.String({ maxLength: 128 }),
+            password: t.String({ maxLength: 1024 }),
+          },
           { additionalProperties: false },
         ),
       },
@@ -110,7 +113,7 @@ export function createApp(config: Config) {
       },
       {
         body: t.Object(
-          { refreshToken: t.String() },
+          { refreshToken: t.String({ maxLength: 4096 }) },
           { additionalProperties: false },
         ),
       },

@@ -76,6 +76,9 @@ const progressPayload = t.Object(
     chapterId: id,
     chapterTitle: t.Union([t.String({ maxLength: 1024 }), t.Null()]),
     page: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    percentage: t.Optional(
+      t.Union([t.Number({ minimum: 0, maximum: 1 }), t.Null()]),
+    ),
   },
   { additionalProperties: false },
 );

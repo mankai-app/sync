@@ -400,6 +400,122 @@ describe("sync protocol", () => {
     ]);
   });
 
+  test("progress supports optional percentage between 0 and 1", () => {
+    const upsert = (
+      operationId: string,
+      seconds: number,
+      payload: Record<string, unknown>,
+    ) => ({
+      operationId,
+      type: "progress",
+      action: "upsert",
+      datetime: datetime(seconds),
+      key: { pluginId: "source-1", mangaId: "manga-1" },
+      payload: {
+        chapterId: "chapter-1",
+        chapterTitle: null,
+        page: seconds,
+        ...payload,
+      },
+    });
+
+    const invalid = [
+      upsert("negative", 1, { percentage: -0.01 }),
+      upsert("above-one", 1, { percentage: 1.01 }),
+      upsert("nan", 1, { percentage: Number.NaN }),
+      upsert("infinity", 1, { percentage: Number.POSITIVE_INFINITY }),
+      upsert("neg-infinity", 1, { percentage: Number.NEGATIVE_INFINITY }),
+      upsert("string", 1, { percentage: "0.5" }),
+      upsert("boolean", 1, { percentage: true }),
+      upsert("object", 1, { percentage: {} }),
+      upsert("extra", 1, { percentage: 0.5, extra: 1 }),
+    ];
+    expect(pull(invalid).results.map(({ status }) => status)).toEqual(
+      invalid.map(() => "invalid"),
+    );
+    expect(pull().changes).toEqual([]);
+
+    const omitted = pull([upsert("omitted", 1, {})]);
+    expect(omitted.results[0]?.status).toBe("applied");
+    expect(omitted.changes).toEqual([
+      {
+        type: "progress",
+        action: "upsert",
+        revision: "1",
+        datetime: datetime(1),
+        key: { pluginId: "source-1", mangaId: "manga-1" },
+        payload: {
+          chapterId: "chapter-1",
+          chapterTitle: null,
+          page: 1,
+          percentage: null,
+        },
+      },
+    ]);
+
+    const zero = pull(
+      [upsert("zero", 2, { percentage: 0 })],
+      omitted.nextCursor,
+    );
+    expect(zero.changes).toMatchObject([
+      {
+        type: "progress",
+        action: "upsert",
+        revision: "2",
+        payload: { page: 2, percentage: 0 },
+      },
+    ]);
+
+    const mid = pull(
+      [upsert("mid", 3, { percentage: 0.425 })],
+      zero.nextCursor,
+    );
+    expect(mid.changes).toMatchObject([
+      {
+        type: "progress",
+        action: "upsert",
+        revision: "3",
+        payload: { page: 3, percentage: 0.425 },
+      },
+    ]);
+
+    const full = pull([upsert("full", 4, { percentage: 1 })], mid.nextCursor);
+    expect(full.changes).toMatchObject([
+      {
+        type: "progress",
+        action: "upsert",
+        revision: "4",
+        payload: { page: 4, percentage: 1 },
+      },
+    ]);
+
+    const cleared = pull(
+      [upsert("cleared", 5, { percentage: null })],
+      full.nextCursor,
+    );
+    expect(cleared.changes).toMatchObject([
+      {
+        type: "progress",
+        action: "upsert",
+        revision: "5",
+        payload: { page: 5, percentage: null },
+      },
+    ]);
+
+    const implicitClear = pull(
+      [upsert("with-pct", 6, { percentage: 0.75 }), upsert("implicit", 7, {})],
+      cleared.nextCursor,
+    );
+    expect(implicitClear.changes).toMatchObject([
+      {
+        type: "progress",
+        action: "upsert",
+        revision: "7",
+        payload: { page: 7, percentage: null },
+      },
+    ]);
+  });
+
   test("readingTime supports upsert, delete, restore, key isolation, and account isolation", () => {
     const first = pull([
       readingTimeUpsert("hour-1", 10, 120, 497000),
@@ -1139,7 +1255,12 @@ describe("sync protocol", () => {
         revision: "2",
         datetime: datetime(50),
         key: { pluginId: "source-1", mangaId: "future" },
-        payload: { chapterId: "chapter-1", chapterTitle: null, page: 50 },
+        payload: {
+          chapterId: "chapter-1",
+          chapterTitle: null,
+          page: 50,
+          percentage: null,
+        },
       },
       {
         type: "progress",
@@ -1153,7 +1274,12 @@ describe("sync protocol", () => {
         revision: "7",
         datetime: datetime(31),
         key: { pluginId: "source-1", mangaId: "shared" },
-        payload: { chapterId: "chapter-1", chapterTitle: null, page: 31 },
+        payload: {
+          chapterId: "chapter-1",
+          chapterTitle: null,
+          page: 31,
+          percentage: null,
+        },
       },
     ]);
   });
