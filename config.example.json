@@ -15,6 +15,10 @@
     {
       "username": "reader",
       "password": "change-me"
+    },
+    {
+      "username": "reader-hashed",
+      "passwordHash": "$argon2id$v=19$m=65536,t=2,p=1$KLYNrdOxXwO4ic7lhOvcSuwJpHKpHG/+i1ugBWqteQg$zhtKbDinu8CxhXEXOx7aWbffJYK4ccOOJRk/BXpRCjg"
     }
   ]
 }
