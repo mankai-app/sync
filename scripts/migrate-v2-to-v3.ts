@@ -46,7 +46,9 @@ function convertV2Change(state: Record<string, unknown>, description: string) {
     case "progress":
       if (state.action === "upsert")
         mutation.payload = {
-          percentage: 0,
+          chapterIndex: 0,
+          chapterCount: 0,
+          pageCount: 0,
           ...object(state.payload, `${description} payload`),
         };
       break;

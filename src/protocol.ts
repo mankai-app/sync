@@ -75,8 +75,10 @@ const progressPayload = t.Object(
   {
     chapterId: id,
     chapterTitle: t.Union([t.String({ maxLength: 1024 }), t.Null()]),
+    chapterIndex: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    chapterCount: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
     page: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
-    percentage: t.Number({ minimum: 0, maximum: 1 }),
+    pageCount: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   },
   { additionalProperties: false },
 );

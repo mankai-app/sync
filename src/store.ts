@@ -136,8 +136,10 @@ function progressChange(row: typeof progress.$inferSelect): Change {
         payload: {
           chapterId: row.chapterId!,
           chapterTitle: row.chapterTitle,
+          chapterIndex: row.chapterIndex ?? 0,
+          chapterCount: row.chapterCount ?? 0,
           page: row.page!,
-          percentage: row.percentage ?? 0,
+          pageCount: row.pageCount ?? 0,
         },
       };
 }
@@ -309,6 +311,16 @@ export function createStore(filename: string, secret: string) {
               (!Number.isSafeInteger(input.key.hour) ||
                 ((input.action === "upsert" || input.action === "add") &&
                   !Number.isSafeInteger(input.payload.duration)))
+            )
+              return;
+
+            if (
+              input.type === "progress" &&
+              input.action === "upsert" &&
+              (!Number.isSafeInteger(input.payload.chapterIndex) ||
+                !Number.isSafeInteger(input.payload.chapterCount) ||
+                !Number.isSafeInteger(input.payload.page) ||
+                !Number.isSafeInteger(input.payload.pageCount))
             )
               return;
 
@@ -720,8 +732,10 @@ export function createStore(filename: string, secret: string) {
                   : {
                       chapterId: null,
                       chapterTitle: null,
+                      chapterIndex: null,
+                      chapterCount: null,
                       page: null,
-                      percentage: null,
+                      pageCount: null,
                     }),
               };
 

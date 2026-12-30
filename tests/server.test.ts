@@ -18,7 +18,7 @@ const progress = (
   operationId: string,
   seconds: number,
   mangaId = "manga-1",
-  percentage = 0,
+  counts = { chapterIndex: 0, chapterCount: 0, pageCount: 0 },
 ): Extract<Mutation, { type: "progress"; action: "upsert" }> => ({
   operationId,
   type: "progress",
@@ -28,8 +28,8 @@ const progress = (
   payload: {
     chapterId: "chapter-1",
     chapterTitle: null,
+    ...counts,
     page: seconds,
-    percentage,
   },
 });
 const clear = (operationId: string, seconds: number): Mutation => ({
@@ -406,7 +406,7 @@ describe("sync protocol", () => {
     ]);
   });
 
-  test("progress requires percentage between 0 and 1", () => {
+  test("progress requires chapterIndex, chapterCount, and pageCount non-negative safe integers", () => {
     const upsert = (
       operationId: string,
       seconds: number,
@@ -425,25 +425,48 @@ describe("sync protocol", () => {
       },
     });
 
+    const valid = { chapterIndex: 0, chapterCount: 10, pageCount: 20 };
     const invalid = [
-      upsert("omitted", 1, {}),
-      upsert("null", 1, { percentage: null }),
-      upsert("negative", 1, { percentage: -0.01 }),
-      upsert("above-one", 1, { percentage: 1.01 }),
-      upsert("nan", 1, { percentage: Number.NaN }),
-      upsert("infinity", 1, { percentage: Number.POSITIVE_INFINITY }),
-      upsert("neg-infinity", 1, { percentage: Number.NEGATIVE_INFINITY }),
-      upsert("string", 1, { percentage: "0.5" }),
-      upsert("boolean", 1, { percentage: true }),
-      upsert("object", 1, { percentage: {} }),
-      upsert("extra", 1, { percentage: 0.5, extra: 1 }),
+      upsert("omitted-all", 1, {}),
+      upsert("omitted-chapterIndex", 1, { chapterCount: 10, pageCount: 20 }),
+      upsert("omitted-chapterCount", 1, { chapterIndex: 0, pageCount: 20 }),
+      upsert("omitted-pageCount", 1, { chapterIndex: 0, chapterCount: 10 }),
+      upsert("null-chapterIndex", 1, { ...valid, chapterIndex: null }),
+      upsert("null-chapterCount", 1, { ...valid, chapterCount: null }),
+      upsert("null-pageCount", 1, { ...valid, pageCount: null }),
+      upsert("negative-chapterIndex", 1, { ...valid, chapterIndex: -1 }),
+      upsert("negative-chapterCount", 1, { ...valid, chapterCount: -1 }),
+      upsert("negative-pageCount", 1, { ...valid, pageCount: -1 }),
+      upsert("float-chapterIndex", 1, { ...valid, chapterIndex: 1.5 }),
+      upsert("float-chapterCount", 1, { ...valid, chapterCount: 1.5 }),
+      upsert("float-pageCount", 1, { ...valid, pageCount: 1.5 }),
+      upsert("unsafe-pageCount", 1, {
+        ...valid,
+        pageCount: Number.MAX_SAFE_INTEGER + 1,
+      }),
+      upsert("nan", 1, { ...valid, pageCount: Number.NaN }),
+      upsert("infinity", 1, {
+        ...valid,
+        chapterCount: Number.POSITIVE_INFINITY,
+      }),
+      upsert("neg-infinity", 1, {
+        ...valid,
+        chapterIndex: Number.NEGATIVE_INFINITY,
+      }),
+      upsert("string", 1, { ...valid, pageCount: "20" }),
+      upsert("boolean", 1, { ...valid, chapterIndex: true }),
+      upsert("object", 1, { ...valid, chapterCount: {} }),
+      upsert("legacy-percentage", 1, { ...valid, percentage: 0.5 }),
+      upsert("extra", 1, { ...valid, extra: 1 }),
     ];
     expect(pull(invalid).results.map(({ status }) => status)).toEqual(
       invalid.map(() => "invalid"),
     );
     expect(pull().changes).toEqual([]);
 
-    const zero = pull([upsert("zero", 1, { percentage: 0 })]);
+    const zero = pull([
+      upsert("zero", 1, { chapterIndex: 0, chapterCount: 0, pageCount: 0 }),
+    ]);
     expect(zero.results[0]?.status).toBe("applied");
     expect(zero.changes).toEqual([
       {
@@ -455,14 +478,22 @@ describe("sync protocol", () => {
         payload: {
           chapterId: "chapter-1",
           chapterTitle: null,
+          chapterIndex: 0,
+          chapterCount: 0,
           page: 1,
-          percentage: 0,
+          pageCount: 0,
         },
       },
     ]);
 
     const mid = pull(
-      [upsert("mid", 2, { percentage: 0.425 })],
+      [
+        upsert("mid", 2, {
+          chapterIndex: 12,
+          chapterCount: 100,
+          pageCount: 24,
+        }),
+      ],
       zero.nextCursor,
     );
     expect(mid.changes).toMatchObject([
@@ -470,17 +501,36 @@ describe("sync protocol", () => {
         type: "progress",
         action: "upsert",
         revision: "2",
-        payload: { page: 2, percentage: 0.425 },
+        payload: {
+          chapterIndex: 12,
+          chapterCount: 100,
+          page: 2,
+          pageCount: 24,
+        },
       },
     ]);
 
-    const full = pull([upsert("full", 3, { percentage: 1 })], mid.nextCursor);
-    expect(full.changes).toMatchObject([
+    const max = pull(
+      [
+        upsert("max", 3, {
+          chapterIndex: Number.MAX_SAFE_INTEGER,
+          chapterCount: Number.MAX_SAFE_INTEGER,
+          pageCount: Number.MAX_SAFE_INTEGER,
+        }),
+      ],
+      mid.nextCursor,
+    );
+    expect(max.changes).toMatchObject([
       {
         type: "progress",
         action: "upsert",
         revision: "3",
-        payload: { page: 3, percentage: 1 },
+        payload: {
+          chapterIndex: Number.MAX_SAFE_INTEGER,
+          chapterCount: Number.MAX_SAFE_INTEGER,
+          page: 3,
+          pageCount: Number.MAX_SAFE_INTEGER,
+        },
       },
     ]);
   });
@@ -1227,8 +1277,10 @@ describe("sync protocol", () => {
         payload: {
           chapterId: "chapter-1",
           chapterTitle: null,
+          chapterIndex: 0,
+          chapterCount: 0,
           page: 50,
-          percentage: 0,
+          pageCount: 0,
         },
       },
       {
@@ -1246,8 +1298,10 @@ describe("sync protocol", () => {
         payload: {
           chapterId: "chapter-1",
           chapterTitle: null,
+          chapterIndex: 0,
+          chapterCount: 0,
           page: 31,
-          percentage: 0,
+          pageCount: 0,
         },
       },
     ]);
@@ -1636,14 +1690,17 @@ describe("sync protocol", () => {
       expect(
         connection
           .query(
-            "SELECT deleted, chapter_id, chapter_title, page, revision FROM progress",
+            "SELECT deleted, chapter_id, chapter_title, chapter_index, chapter_count, page, page_count, revision FROM progress",
           )
           .get(),
       ).toEqual({
         deleted: 1,
         chapter_id: null,
         chapter_title: null,
+        chapter_index: null,
+        chapter_count: null,
         page: null,
+        page_count: null,
         revision: 7,
       });
     } finally {
