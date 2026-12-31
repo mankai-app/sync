@@ -58,6 +58,7 @@ export const savedManga = sqliteTable(
     mangaId: text("manga_id").notNull(),
     collectionId: text("collection_id"),
     updates: integer({ mode: "boolean" }),
+    updatesDatetime: integer("updates_datetime"),
     latestChapter: text("latest_chapter", {
       mode: "json",
     }).$type<LatestChapter>(),
@@ -77,6 +78,7 @@ export const collections = sqliteTable(
     icon: text(),
     color: text(),
     isPrivate: integer("is_private", { mode: "boolean" }),
+    order: integer(),
   },
   (table) => [
     primaryKey({ columns: [table.account, table.id] }),
@@ -108,6 +110,7 @@ export const progress = sqliteTable(
     chapterCount: integer("chapter_count"),
     page: integer(),
     pageCount: integer("page_count"),
+    recordedDatetime: integer("recorded_datetime"),
   },
   (table) => [
     primaryKey({ columns: [table.account, table.pluginId, table.mangaId] }),

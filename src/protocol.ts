@@ -21,9 +21,11 @@ const readingTimeKey = t.Object(
 
 const collectionKey = t.Object({ id }, { additionalProperties: false });
 
+const datetime = t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+
 const common = {
   operationId: t.String({ minLength: 1, maxLength: 128 }),
-  datetime: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  datetime,
 };
 
 const pluginPayload = t.Object(
@@ -55,6 +57,7 @@ export type LatestChapter = Static<typeof latestChapterSchema>;
 const savedMangaPayload = t.Object(
   {
     updates: t.Boolean(),
+    updatesDatetime: datetime,
     latestChapter: latestChapterSchema,
     collectionId: t.Optional(t.Union([id, t.Null()])),
   },
@@ -67,6 +70,7 @@ const collectionPayload = t.Object(
     icon: t.Optional(t.Union([t.String({ maxLength: 16384 }), t.Null()])),
     color: t.Optional(t.Union([t.String({ maxLength: 64 }), t.Null()])),
     isPrivate: t.Optional(t.Union([t.Boolean(), t.Null()])),
+    order: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   },
   { additionalProperties: false },
 );
@@ -79,6 +83,7 @@ const progressPayload = t.Object(
     chapterCount: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
     page: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
     pageCount: t.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    recordedDatetime: datetime,
   },
   { additionalProperties: false },
 );

@@ -19,6 +19,7 @@ const progress = (
   seconds: number,
   mangaId = "manga-1",
   counts = { chapterIndex: 0, chapterCount: 0, pageCount: 0 },
+  recordedDatetime = datetime(seconds),
 ): Extract<Mutation, { type: "progress"; action: "upsert" }> => ({
   operationId,
   type: "progress",
@@ -30,6 +31,7 @@ const progress = (
     chapterTitle: null,
     ...counts,
     page: seconds,
+    recordedDatetime,
   },
 });
 const clear = (operationId: string, seconds: number): Mutation => ({
@@ -240,7 +242,7 @@ describe("sync protocol", () => {
       action: "upsert",
       datetime: datetime(1),
       key: { id: "favorites" },
-      payload: { name: "Favorites", icon: "star" },
+      payload: { name: "Favorites", icon: "star", order: 0 },
     };
     const item = {
       operationId: "saved-manga",
@@ -250,6 +252,7 @@ describe("sync protocol", () => {
       key: { pluginId: "source-1", mangaId: "manga-1" },
       payload: {
         updates: true,
+        updatesDatetime: datetime(2),
         latestChapter: { id: "chapter-1" },
         collectionId: "favorites",
       },
@@ -313,7 +316,7 @@ describe("sync protocol", () => {
     );
   });
 
-  test("collections support optional name, icon, color, and isPrivate fields", () => {
+  test("collections require order and support optional name, icon, color, and isPrivate fields", () => {
     const upsert = (
       operationId: string,
       seconds: number,
@@ -329,21 +332,30 @@ describe("sync protocol", () => {
     });
 
     const invalid = [
-      upsert("empty-id", 1, {}, { id: "" }),
-      upsert("missing-id", 1, {}, {}),
-      upsert("bad-name", 1, { name: 123 }),
-      upsert("bad-icon", 1, { icon: false }),
-      upsert("bad-color", 1, { color: 42 }),
-      upsert("oversized-color", 1, { color: "x".repeat(65) }),
-      upsert("bad-is-private", 1, { isPrivate: "true" }),
-      upsert("extra-field", 1, { extra: "nope" }),
+      upsert("empty-id", 1, { order: 0 }, { id: "" }),
+      upsert("missing-id", 1, { order: 0 }, {}),
+      upsert("missing-order", 1, {}),
+      upsert("null-order", 1, { order: null }),
+      upsert("bad-name", 1, { name: 123, order: 0 }),
+      upsert("bad-icon", 1, { icon: false, order: 0 }),
+      upsert("bad-color", 1, { color: 42, order: 0 }),
+      upsert("oversized-color", 1, { color: "x".repeat(65), order: 0 }),
+      upsert("bad-is-private", 1, { isPrivate: "true", order: 0 }),
+      upsert("negative-order", 1, { order: -1 }),
+      upsert("float-order", 1, { order: 1.5 }),
+      upsert("unsafe-order", 1, { order: Number.MAX_SAFE_INTEGER + 1 }),
+      upsert("nan-order", 1, { order: Number.NaN }),
+      upsert("infinity-order", 1, { order: Number.POSITIVE_INFINITY }),
+      upsert("string-order", 1, { order: "1" }),
+      upsert("boolean-order", 1, { order: true }),
+      upsert("extra-field", 1, { order: 0, extra: "nope" }),
     ];
     expect(pull(invalid).results.map(({ status }) => status)).toEqual(
       invalid.map(() => "invalid"),
     );
     expect(pull().changes).toEqual([]);
 
-    const minimal = pull([upsert("minimal", 1, {})]);
+    const minimal = pull([upsert("minimal", 1, { order: 0 })]);
     expect(minimal.results[0]?.status).toBe("applied");
     expect(minimal.changes).toEqual([
       {
@@ -352,7 +364,13 @@ describe("sync protocol", () => {
         revision: "1",
         datetime: datetime(1),
         key: { id: "private-list" },
-        payload: { name: null, icon: null, color: null, isPrivate: null },
+        payload: {
+          name: null,
+          icon: null,
+          color: null,
+          isPrivate: null,
+          order: 0,
+        },
       },
     ]);
 
@@ -361,6 +379,7 @@ describe("sync protocol", () => {
       icon: "lock",
       color: "#ff00aa",
       isPrivate: true,
+      order: 1,
     };
     const full = pull([upsert("full", 2, fullPayload)], minimal.nextCursor);
     expect(full.changes).toMatchObject([
@@ -373,7 +392,7 @@ describe("sync protocol", () => {
     ]);
 
     const partial = pull(
-      [upsert("partial", 3, { color: "blue", isPrivate: false })],
+      [upsert("partial", 3, { color: "blue", isPrivate: false, order: 42 })],
       full.nextCursor,
     );
     expect(partial.changes).toMatchObject([
@@ -381,7 +400,13 @@ describe("sync protocol", () => {
         type: "collection",
         action: "upsert",
         revision: "3",
-        payload: { name: null, icon: null, color: "blue", isPrivate: false },
+        payload: {
+          name: null,
+          icon: null,
+          color: "blue",
+          isPrivate: false,
+          order: 42,
+        },
       },
     ]);
 
@@ -392,6 +417,7 @@ describe("sync protocol", () => {
           icon: null,
           color: null,
           isPrivate: null,
+          order: Number.MAX_SAFE_INTEGER,
         }),
       ],
       partial.nextCursor,
@@ -401,12 +427,109 @@ describe("sync protocol", () => {
         type: "collection",
         action: "upsert",
         revision: "4",
-        payload: { name: null, icon: null, color: null, isPrivate: null },
+        payload: {
+          name: null,
+          icon: null,
+          color: null,
+          isPrivate: null,
+          order: Number.MAX_SAFE_INTEGER,
+        },
       },
     ]);
   });
 
-  test("progress requires chapterIndex, chapterCount, and pageCount non-negative safe integers", () => {
+  test("savedManga requires updatesDatetime as a non-negative safe integer", () => {
+    const upsert = (
+      operationId: string,
+      seconds: number,
+      payload: Record<string, unknown>,
+    ) => ({
+      operationId,
+      type: "savedManga",
+      action: "upsert",
+      datetime: datetime(seconds),
+      key: { pluginId: "source-1", mangaId: "manga-1" },
+      payload: {
+        updates: true,
+        latestChapter: { id: "chapter-1" },
+        ...payload,
+      },
+    });
+
+    const invalid = [
+      upsert("omitted", 1, {}),
+      upsert("null", 1, { updatesDatetime: null }),
+      upsert("negative", 1, { updatesDatetime: -1 }),
+      upsert("float", 1, { updatesDatetime: 1.5 }),
+      upsert("unsafe", 1, { updatesDatetime: Number.MAX_SAFE_INTEGER + 1 }),
+      upsert("nan", 1, { updatesDatetime: Number.NaN }),
+      upsert("infinity", 1, { updatesDatetime: Number.POSITIVE_INFINITY }),
+      upsert("neg-infinity", 1, {
+        updatesDatetime: Number.NEGATIVE_INFINITY,
+      }),
+      upsert("string", 1, { updatesDatetime: String(datetime(1)) }),
+      upsert("boolean", 1, { updatesDatetime: true }),
+      upsert("object", 1, { updatesDatetime: {} }),
+    ];
+    expect(pull(invalid).results.map(({ status }) => status)).toEqual(
+      invalid.map(() => "invalid"),
+    );
+    expect(pull().changes).toEqual([]);
+
+    const zero = pull([
+      upsert("zero", 1, { updates: false, updatesDatetime: 0 }),
+    ]);
+    expect(zero.results[0]?.status).toBe("applied");
+    expect(zero.changes).toEqual([
+      {
+        type: "savedManga",
+        action: "upsert",
+        revision: "1",
+        datetime: datetime(1),
+        key: { pluginId: "source-1", mangaId: "manga-1" },
+        payload: {
+          updates: false,
+          updatesDatetime: 0,
+          latestChapter: { id: "chapter-1" },
+          collectionId: null,
+        },
+      },
+    ]);
+
+    const updated = pull(
+      [upsert("updated", 5, { updates: true, updatesDatetime: datetime(3) })],
+      zero.nextCursor,
+    );
+    expect(updated.changes).toMatchObject([
+      {
+        type: "savedManga",
+        action: "upsert",
+        revision: "2",
+        datetime: datetime(5),
+        payload: { updates: true, updatesDatetime: datetime(3) },
+      },
+    ]);
+
+    const max = pull(
+      [
+        upsert("max", 6, {
+          updates: true,
+          updatesDatetime: Number.MAX_SAFE_INTEGER,
+        }),
+      ],
+      updated.nextCursor,
+    );
+    expect(max.changes).toMatchObject([
+      {
+        type: "savedManga",
+        action: "upsert",
+        revision: "3",
+        payload: { updatesDatetime: Number.MAX_SAFE_INTEGER },
+      },
+    ]);
+  });
+
+  test("progress requires chapterIndex, chapterCount, pageCount, and recordedDatetime non-negative safe integers", () => {
     const upsert = (
       operationId: string,
       seconds: number,
@@ -425,26 +548,62 @@ describe("sync protocol", () => {
       },
     });
 
-    const valid = { chapterIndex: 0, chapterCount: 10, pageCount: 20 };
+    const valid = {
+      chapterIndex: 0,
+      chapterCount: 10,
+      pageCount: 20,
+      recordedDatetime: datetime(1),
+    };
     const invalid = [
       upsert("omitted-all", 1, {}),
-      upsert("omitted-chapterIndex", 1, { chapterCount: 10, pageCount: 20 }),
-      upsert("omitted-chapterCount", 1, { chapterIndex: 0, pageCount: 20 }),
-      upsert("omitted-pageCount", 1, { chapterIndex: 0, chapterCount: 10 }),
+      upsert("omitted-chapterIndex", 1, {
+        chapterCount: 10,
+        pageCount: 20,
+        recordedDatetime: datetime(1),
+      }),
+      upsert("omitted-chapterCount", 1, {
+        chapterIndex: 0,
+        pageCount: 20,
+        recordedDatetime: datetime(1),
+      }),
+      upsert("omitted-pageCount", 1, {
+        chapterIndex: 0,
+        chapterCount: 10,
+        recordedDatetime: datetime(1),
+      }),
+      upsert("omitted-recordedDatetime", 1, {
+        chapterIndex: 0,
+        chapterCount: 10,
+        pageCount: 20,
+      }),
       upsert("null-chapterIndex", 1, { ...valid, chapterIndex: null }),
       upsert("null-chapterCount", 1, { ...valid, chapterCount: null }),
       upsert("null-pageCount", 1, { ...valid, pageCount: null }),
+      upsert("null-recordedDatetime", 1, { ...valid, recordedDatetime: null }),
       upsert("negative-chapterIndex", 1, { ...valid, chapterIndex: -1 }),
       upsert("negative-chapterCount", 1, { ...valid, chapterCount: -1 }),
       upsert("negative-pageCount", 1, { ...valid, pageCount: -1 }),
+      upsert("negative-recordedDatetime", 1, {
+        ...valid,
+        recordedDatetime: -1,
+      }),
       upsert("float-chapterIndex", 1, { ...valid, chapterIndex: 1.5 }),
       upsert("float-chapterCount", 1, { ...valid, chapterCount: 1.5 }),
       upsert("float-pageCount", 1, { ...valid, pageCount: 1.5 }),
+      upsert("float-recordedDatetime", 1, { ...valid, recordedDatetime: 1.5 }),
       upsert("unsafe-pageCount", 1, {
         ...valid,
         pageCount: Number.MAX_SAFE_INTEGER + 1,
       }),
+      upsert("unsafe-recordedDatetime", 1, {
+        ...valid,
+        recordedDatetime: Number.MAX_SAFE_INTEGER + 1,
+      }),
       upsert("nan", 1, { ...valid, pageCount: Number.NaN }),
+      upsert("nan-recordedDatetime", 1, {
+        ...valid,
+        recordedDatetime: Number.NaN,
+      }),
       upsert("infinity", 1, {
         ...valid,
         chapterCount: Number.POSITIVE_INFINITY,
@@ -454,6 +613,10 @@ describe("sync protocol", () => {
         chapterIndex: Number.NEGATIVE_INFINITY,
       }),
       upsert("string", 1, { ...valid, pageCount: "20" }),
+      upsert("string-recordedDatetime", 1, {
+        ...valid,
+        recordedDatetime: String(datetime(1)),
+      }),
       upsert("boolean", 1, { ...valid, chapterIndex: true }),
       upsert("object", 1, { ...valid, chapterCount: {} }),
       upsert("legacy-percentage", 1, { ...valid, percentage: 0.5 }),
@@ -465,7 +628,12 @@ describe("sync protocol", () => {
     expect(pull().changes).toEqual([]);
 
     const zero = pull([
-      upsert("zero", 1, { chapterIndex: 0, chapterCount: 0, pageCount: 0 }),
+      upsert("zero", 1, {
+        chapterIndex: 0,
+        chapterCount: 0,
+        pageCount: 0,
+        recordedDatetime: 0,
+      }),
     ]);
     expect(zero.results[0]?.status).toBe("applied");
     expect(zero.changes).toEqual([
@@ -482,6 +650,7 @@ describe("sync protocol", () => {
           chapterCount: 0,
           page: 1,
           pageCount: 0,
+          recordedDatetime: 0,
         },
       },
     ]);
@@ -492,6 +661,7 @@ describe("sync protocol", () => {
           chapterIndex: 12,
           chapterCount: 100,
           pageCount: 24,
+          recordedDatetime: datetime(1),
         }),
       ],
       zero.nextCursor,
@@ -501,11 +671,13 @@ describe("sync protocol", () => {
         type: "progress",
         action: "upsert",
         revision: "2",
+        datetime: datetime(2),
         payload: {
           chapterIndex: 12,
           chapterCount: 100,
           page: 2,
           pageCount: 24,
+          recordedDatetime: datetime(1),
         },
       },
     ]);
@@ -516,6 +688,7 @@ describe("sync protocol", () => {
           chapterIndex: Number.MAX_SAFE_INTEGER,
           chapterCount: Number.MAX_SAFE_INTEGER,
           pageCount: Number.MAX_SAFE_INTEGER,
+          recordedDatetime: Number.MAX_SAFE_INTEGER,
         }),
       ],
       mid.nextCursor,
@@ -530,6 +703,7 @@ describe("sync protocol", () => {
           chapterCount: Number.MAX_SAFE_INTEGER,
           page: 3,
           pageCount: Number.MAX_SAFE_INTEGER,
+          recordedDatetime: Number.MAX_SAFE_INTEGER,
         },
       },
     ]);
@@ -1049,7 +1223,11 @@ describe("sync protocol", () => {
         action: "upsert",
         datetime: datetime(2),
         key: { pluginId: "source-1", mangaId: "manga-1" },
-        payload: { updates: true, latestChapter: { id: "chapter-2" } },
+        payload: {
+          updates: true,
+          updatesDatetime: datetime(2),
+          latestChapter: { id: "chapter-2" },
+        },
       },
     ]);
     const response = pull([
@@ -1188,6 +1366,7 @@ describe("sync protocol", () => {
           key,
           payload: {
             updates: true,
+            updatesDatetime: datetime(index),
             latestChapter: { id: `chapter-${index}`, locked: false },
           },
         };
@@ -1281,6 +1460,7 @@ describe("sync protocol", () => {
           chapterCount: 0,
           page: 50,
           pageCount: 0,
+          recordedDatetime: datetime(50),
         },
       },
       {
@@ -1302,6 +1482,7 @@ describe("sync protocol", () => {
           chapterCount: 0,
           page: 31,
           pageCount: 0,
+          recordedDatetime: datetime(31),
         },
       },
     ]);
@@ -1437,6 +1618,7 @@ describe("sync protocol", () => {
         key: { pluginId: "source-1", mangaId: "manga-1" },
         payload: {
           updates: true,
+          updatesDatetime: datetime(1),
           latestChapter: { id: "chapter-1", title: "x".repeat(1025) },
         },
       },
@@ -1471,7 +1653,11 @@ describe("sync protocol", () => {
       action: "upsert",
       datetime: datetime(seconds),
       key: { pluginId: "source-1", mangaId: "manga-1" },
-      payload: { updates: true, latestChapter },
+      payload: {
+        updates: true,
+        updatesDatetime: datetime(seconds),
+        latestChapter,
+      },
     });
     const invalid = pull(
       [
@@ -1577,6 +1763,7 @@ describe("sync protocol", () => {
       key: { pluginId: "source-1", mangaId: "manga-1" },
       payload: {
         updates: seconds === 2,
+        updatesDatetime: datetime(seconds),
         latestChapter: {
           id: `chapter-${seconds}`,
           title: `Chapter ${seconds}`,
@@ -1646,10 +1833,13 @@ describe("sync protocol", () => {
       });
       expect(
         connection
-          .query("SELECT updates, latest_chapter FROM saved_manga")
+          .query(
+            "SELECT updates, updates_datetime, latest_chapter FROM saved_manga",
+          )
           .get(),
       ).toEqual({
         updates: 1,
+        updates_datetime: datetime(2),
         latest_chapter: JSON.stringify({
           id: "chapter-2",
           title: "Chapter 2",
@@ -1664,11 +1854,15 @@ describe("sync protocol", () => {
       expect(restoredLibrary).toMatchObject({
         payload: {
           updates: true,
+          updatesDatetime: datetime(2),
           latestChapter: { id: "chapter-2", title: "Chapter 2", locked: false },
         },
       });
-      expect(connection.query("SELECT page FROM progress").get()).toEqual({
+      expect(
+        connection.query("SELECT page, recorded_datetime FROM progress").get(),
+      ).toEqual({
         page: 2,
+        recorded_datetime: datetime(2),
       });
       const deletion: Mutation = {
         operationId: "progress",
@@ -1690,7 +1884,7 @@ describe("sync protocol", () => {
       expect(
         connection
           .query(
-            "SELECT deleted, chapter_id, chapter_title, chapter_index, chapter_count, page, page_count, revision FROM progress",
+            "SELECT deleted, chapter_id, chapter_title, chapter_index, chapter_count, page, page_count, recorded_datetime, revision FROM progress",
           )
           .get(),
       ).toEqual({
@@ -1701,6 +1895,7 @@ describe("sync protocol", () => {
         chapter_count: null,
         page: null,
         page_count: null,
+        recorded_datetime: null,
         revision: 7,
       });
     } finally {

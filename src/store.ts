@@ -97,6 +97,7 @@ function collectionChange(row: typeof collections.$inferSelect): Change {
           icon: row.icon,
           color: row.color,
           isPrivate: row.isPrivate,
+          order: row.order ?? 0,
         },
       };
 }
@@ -115,6 +116,7 @@ function savedMangaChange(row: typeof savedManga.$inferSelect): Change {
         action: "upsert",
         payload: {
           updates: row.updates!,
+          updatesDatetime: row.updatesDatetime ?? row.datetime,
           latestChapter: row.latestChapter!,
           collectionId: row.collectionId,
         },
@@ -140,6 +142,7 @@ function progressChange(row: typeof progress.$inferSelect): Change {
           chapterCount: row.chapterCount ?? 0,
           page: row.page!,
           pageCount: row.pageCount ?? 0,
+          recordedDatetime: row.recordedDatetime ?? row.datetime,
         },
       };
 }
@@ -320,11 +323,14 @@ export function createStore(filename: string, secret: string) {
               (!Number.isSafeInteger(input.payload.chapterIndex) ||
                 !Number.isSafeInteger(input.payload.chapterCount) ||
                 !Number.isSafeInteger(input.payload.page) ||
-                !Number.isSafeInteger(input.payload.pageCount))
+                !Number.isSafeInteger(input.payload.pageCount) ||
+                !Number.isSafeInteger(input.payload.recordedDatetime))
             )
               return;
 
-            if (input.type === "savedManga" && input.action === "upsert")
+            if (input.type === "savedManga" && input.action === "upsert") {
+              if (!Number.isSafeInteger(input.payload.updatesDatetime)) return;
+
               return {
                 ...input,
                 payload: {
@@ -332,8 +338,11 @@ export function createStore(filename: string, secret: string) {
                   collectionId: input.payload.collectionId ?? null,
                 },
               };
+            }
 
-            if (input.type === "collection" && input.action === "upsert")
+            if (input.type === "collection" && input.action === "upsert") {
+              if (!Number.isSafeInteger(input.payload.order)) return;
+
               return {
                 ...input,
                 payload: {
@@ -341,8 +350,10 @@ export function createStore(filename: string, secret: string) {
                   icon: input.payload.icon ?? null,
                   color: input.payload.color ?? null,
                   isPrivate: input.payload.isPrivate ?? null,
+                  order: input.payload.order,
                 },
               };
+            }
 
             return input;
           },
@@ -635,7 +646,13 @@ export function createStore(filename: string, secret: string) {
                 id: mutation.key.id,
                 ...(mutation.action === "upsert"
                   ? mutation.payload
-                  : { name: null, icon: null, color: null, isPrivate: null }),
+                  : {
+                      name: null,
+                      icon: null,
+                      color: null,
+                      isPrivate: null,
+                      order: null,
+                    }),
               };
 
               tx.insert(collections)
@@ -651,7 +668,12 @@ export function createStore(filename: string, secret: string) {
                 ...mutation.key,
                 ...(mutation.action === "upsert"
                   ? mutation.payload
-                  : { updates: null, latestChapter: null, collectionId: null }),
+                  : {
+                      updates: null,
+                      updatesDatetime: null,
+                      latestChapter: null,
+                      collectionId: null,
+                    }),
               };
 
               tx.insert(savedManga)
@@ -736,6 +758,7 @@ export function createStore(filename: string, secret: string) {
                       chapterCount: null,
                       page: null,
                       pageCount: null,
+                      recordedDatetime: null,
                     }),
               };
 

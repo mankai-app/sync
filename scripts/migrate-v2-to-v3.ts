@@ -22,7 +22,11 @@ function convertV2Change(state: Record<string, unknown>, description: string) {
         const payload = object(state.payload, `${description} payload`);
         if ("collectionId" in payload)
           throw new Error(`${description}: expected a v2 library item`);
-        mutation.payload = { ...payload, collectionId: null };
+        mutation.payload = {
+          updatesDatetime: state.datetime,
+          ...payload,
+          collectionId: null,
+        };
       }
       break;
     case "plugin":
@@ -49,6 +53,7 @@ function convertV2Change(state: Record<string, unknown>, description: string) {
           chapterIndex: 0,
           chapterCount: 0,
           pageCount: 0,
+          recordedDatetime: state.datetime,
           ...object(state.payload, `${description} payload`),
         };
       break;
